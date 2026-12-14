@@ -4,8 +4,7 @@ import logging
 from typing import Dict, Any, Optional
 from dotenv import load_dotenv
 import json
-from nltk.tokenize import word_tokenize
-from nltk.stem import WordNetLemmatizer
+from src.utils.text_tokens import lemmatize, tokenize
 
 from src.services.answer_validator import shares_content_word, validate_answer
 
@@ -482,11 +481,10 @@ class DeepSeekModel:
         query = query.lower()
         
         # Tokenize
-        tokens = word_tokenize(query)
+        tokens = tokenize(query)
         
         # Lemmatize
-        lemmatizer = WordNetLemmatizer()
-        tokens = [lemmatizer.lemmatize(token) for token in tokens]
+        tokens = lemmatize(tokens)
         
         return ' '.join(tokens)
     

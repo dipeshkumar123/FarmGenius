@@ -2,8 +2,7 @@ import os
 import logging
 import pandas as pd
 import numpy as np
-from nltk.tokenize import word_tokenize
-from nltk.stem import WordNetLemmatizer
+from src.utils.text_tokens import lemmatize, tokenize
 
 from src.services.text_embeddings import TextEmbedding, create_embeddings_from_faq
 from src.utils.file_utils import load_csv_data, get_project_root
@@ -30,14 +29,6 @@ class FAQModel:
         """
         self.embedding_model = embedding_model
         self.faq_data = faq_data
-        try:
-            self.lemmatizer = WordNetLemmatizer()
-            # Touch the resource once so a missing corpus is detected here,
-            # not deep inside a request.
-            self.lemmatizer.lemmatize('test')
-        except Exception:  # noqa: BLE001 - NLTK corpus may be absent
-            logger.warning("WordNet corpus unavailable; FAQ lemmatization disabled")
-            self.lemmatizer = None
         
         # Load data if not provided
         if self.faq_data is None:
@@ -100,11 +91,10 @@ class FAQModel:
         query = query.lower()
         
         # Tokenize
-        tokens = word_tokenize(query)
+        tokens = tokenize(query)
         
         # Lemmatize
-        if self.lemmatizer is not None:
-            tokens = [self.lemmatizer.lemmatize(token) for token in tokens]
+        tokens = lemmatize(tokens)
         
         return ' '.join(tokens)
     

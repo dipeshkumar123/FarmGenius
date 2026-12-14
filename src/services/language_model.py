@@ -1,5 +1,7 @@
 import logging
+import os
 import re
+import tempfile
 import threading
 from typing import Dict, List, Optional, Any
 import json
@@ -36,7 +38,15 @@ class LanguageModel:
             data_dir (str): Directory to store language data
         """
         self.data_dir = Path(data_dir)
-        self.data_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            self.data_dir.mkdir(parents=True, exist_ok=True)
+            if not os.access(self.data_dir, os.W_OK):
+                raise OSError("data directory is read-only")
+        except OSError:
+            # Serverless hosts mount the code directory read-only: keep the
+            # translation cache in the writable temp directory instead.
+            self.data_dir = Path(tempfile.gettempdir()) / "farmgenius_languages"
+            self.data_dir.mkdir(parents=True, exist_ok=True)
         if HAS_TRANSLATOR:
             self.translator_available = True
         else:

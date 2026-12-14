@@ -27,8 +27,20 @@ def get_dataset_path(file_name, directory=None):
         str: Full path to the file
     """
     if directory:
-        return os.path.join(get_project_root(), 'dataset', directory, file_name)
-    return os.path.join(get_project_root(), 'dataset', file_name)
+        dataset_path = os.path.join(get_project_root(), 'dataset', directory, file_name)
+    else:
+        dataset_path = os.path.join(get_project_root(), 'dataset', file_name)
+
+    # Deployments ship the small runtime copies under data/ instead of the
+    # full training dataset, so fall back to that location.
+    if not os.path.exists(dataset_path):
+        if directory:
+            fallback = os.path.join(get_project_root(), 'data', directory, file_name)
+        else:
+            fallback = os.path.join(get_project_root(), 'data', file_name)
+        if os.path.exists(fallback):
+            return fallback
+    return dataset_path
 
 def load_csv_data(file_name, directory=None, **kwargs):
     """

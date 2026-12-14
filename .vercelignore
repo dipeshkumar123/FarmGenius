@@ -1,6 +1,7 @@
 node_modules
 .git
 venv
+.venv
 __pycache__
 /app/
 model/
@@ -12,3 +13,18 @@ backend/__pycache__/
 .dart_tool
 build
 .pytest_cache/
+
+# Local-only: not needed by the deployed app
+.analysis/
+.cloud-attachments/
+.freebuff/
+.agents/
+test-results/
+legacy/
+tests/
+scripts/
+docs/
+screenshot_*.png
+*.log
+.env
+models/disease_model.h5

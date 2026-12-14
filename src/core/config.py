@@ -65,6 +65,11 @@ def _resolve_database_url(raw: str | None) -> str:
             url = "postgresql+psycopg://" + url[len("postgresql://") :]
         return url
 
+    # Serverless hosts mount the code directory read-only; keep the local
+    # SQLite fallback in the writable temp directory there.
+    if os.getenv("VERCEL"):
+        return "sqlite:////tmp/farmgenius.db"
+
     default_path = PROJECT_ROOT / "data" / "farmgenius.db"
     default_path.parent.mkdir(parents=True, exist_ok=True)
     return f"sqlite:///{default_path.as_posix()}"

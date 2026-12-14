@@ -3,12 +3,26 @@ import os
 import tempfile
 from pathlib import Path
 from typing import Optional, Dict, Any, Tuple
-import speech_recognition as sr
-from gtts import gTTS
-import pygame
 import wave
 import numpy as np
 from dotenv import load_dotenv
+
+# Speech libraries are optional: the deployed API only speaks through
+# ``speech_model`` (edge-tts). Importing this module must never fail.
+try:
+    import speech_recognition as sr
+except ImportError:
+    sr = None
+
+try:
+    from gtts import gTTS
+except ImportError:
+    gTTS = None
+
+try:
+    import pygame
+except ImportError:
+    pygame = None
 
 # PyAudio is optional - may not be available on all systems
 try:
@@ -16,6 +30,12 @@ try:
     HAS_PYAUDIO = True
 except ImportError:
     HAS_PYAUDIO = False
+
+try:
+    import speech_recognition as _sr_check
+except ImportError:
+    _sr_check = None
+HAS_LOCAL_STT = _sr_check is not None
 
 # Configure logging
 logging.basicConfig(
@@ -36,8 +56,8 @@ class VoiceModel:
         # Load environment variables
         load_dotenv()
         
-        # Initialize speech recognizer
-        self.recognizer = sr.Recognizer()
+        # Initialize speech recognizer (only when the optional library exists)
+        self.recognizer = sr.Recognizer() if sr is not None else None
         
         # Audio settings
         self.chunk = 1024
@@ -46,7 +66,8 @@ class VoiceModel:
         self.rate = 44100
         
         # Initialize Pygame for audio playback
-        pygame.mixer.init()
+        if pygame is not None:
+            pygame.mixer.init()
         
         # Create temp directory for audio files
         self.temp_dir = Path(tempfile.gettempdir()) / "farm_chatbot_audio"
