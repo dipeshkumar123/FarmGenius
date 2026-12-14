@@ -1,58 +1,75 @@
-# Python virtual environment
-farmchatbot_env/
+# =============================================================================
+# FarmGenius — .gitignore
+# Rule of thumb: secrets, virtualenvs, build output, local data, and tool
+# caches never enter git. Template files (*.example) are kept.
+# =============================================================================
+
+# --- Secrets / environment ---------------------------------------------------
+# Ignore every .env file (root and nested, e.g. frontend/.env.production),
+# but keep the committed templates.
+.env
+.env.*
+!.env.example
+!.env.*.example
+*.pem
+*.key
+.vercel
+.env.vercel
+
+# --- Python ------------------------------------------------------------------
 .venv/
+.venv*/
 venv/
 env/
-
-# Python cache files
+farmchatbot_env/
 __pycache__/
 *.py[cod]
 *$py.class
-
-# Distribution / packaging
+*.egg-info/
+.eggs/
 dist/
 build/
-*.egg-info/
-*.egg
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+coverage.xml
+htmlcov/
 
-# Environment variables
-.env
-.env.local
-.env.*.local
+# --- Runtime data (committed reference data is data/*.json) ------------------
+data/*.db
+data/*.db-*
+data/*.sqlite
+data/history/
+data/learning/
+*.log
+temp_*
+*.tmp
 
-# IDE specific files
+# --- Local analysis / agent scratch / legacy archive -------------------------
+.analysis/
+.agents/
+legacy/
+test-results/
+playwright-report/
+blob-report/
+
+# --- Frontend ----------------------------------------------------------------
+node_modules/
+frontend/node_modules/
+frontend/dist/
+
+# --- Training data / SDKs ----------------------------------------------------
+dataset/
+flutter_sdk/
+.dart_tool/
+chatPaper.md
+
+# --- IDE / OS ----------------------------------------------------------------
 .vscode/
 .idea/
 *.swp
 *.swo
 *~
-
-# OS files
 .DS_Store
 Thumbs.db
-
-# Logs
-*.log
-
-# Data files too large for git (use Git LFS for models)
-# dataset/disease_images/
-# dataset/disease_images_split/
-chatPaper.md
-dataset/
-
-# SQLite databases (local dev only)
-data/*.db
-
-# Temp files
-temp_*
-*.tmp
-
-# Vercel
-.vercel
-
-# History JSON files (migrated to database)
-data/history/
-
-# Node modules
-node_modules/
-flutter_sdk/

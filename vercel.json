@@ -1,9 +1,8 @@
 {
-  "name": "farmgenius-monorepo",
   "version": 2,
   "builds": [
     {
-      "src": "backend/main.py",
+      "src": "src/app.py",
       "use": "@vercel/python"
     },
     {
@@ -17,7 +16,7 @@
   "routes": [
     {
       "src": "/api/(.*)",
-      "dest": "/backend/main.py"
+      "dest": "/src/app.py"
     },
     {
       "src": "/assets/(.*)",

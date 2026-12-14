@@ -110,18 +110,18 @@ const variantStyles = {
     buttonClass: 'btn-primary',
   },
   error: {
-    iconBg: 'bg-red-50',
-    iconRing: 'ring-red-200',
+    iconBg: 'bg-farm-error/10',
+    iconRing: 'ring-farm-error/25',
     titleColor: 'text-farm-error',
     descColor: 'text-text-secondary',
     buttonClass: 'btn-primary',
   },
   offline: {
-    iconBg: 'bg-amber-50',
-    iconRing: 'ring-amber-200',
-    titleColor: 'text-amber-800',
-    descColor: 'text-amber-700',
-    buttonClass: 'bg-amber-500 hover:bg-amber-600 text-white font-poppins font-semibold py-3 px-6 rounded-full active:scale-95 transition-all duration-200',
+    iconBg: 'bg-accent/15',
+    iconRing: 'ring-accent/40',
+    titleColor: 'text-soil',
+    descColor: 'text-soil',
+    buttonClass: 'btn-accent',
   },
 };
 
@@ -168,7 +168,7 @@ export function EmptyState({
   return (
     <motion.div
       variants={containerVariants}
-      initial="hidden"
+      initial={false}
       animate="visible"
       className={`flex flex-col items-center justify-center px-6 py-12 text-center ${className}`}
       role="status"
@@ -181,9 +181,8 @@ export function EmptyState({
           initial="initial"
           animate="animate"
           className={`
-            w-24 h-24 rounded-full flex items-center justify-center mb-6
+            w-20 h-20 rounded-md flex items-center justify-center mb-6
             ${styles.iconBg} ring-2 ${styles.iconRing}
-            shadow-[0_8px_24px_rgba(46,125,50,0.12)]
           `}
           aria-hidden="true"
         >
@@ -293,7 +292,7 @@ export function NetworkError({
       <circle cx="24" cy="24" r="20" fill="#FFCDD2" />
       <path
         d="M24 14v12M24 32v2"
-        stroke="#C62828"
+        stroke="#A82A22"
         strokeWidth="2.5"
         strokeLinecap="round"
       />
@@ -337,16 +336,16 @@ export function NoResults({ query, onClear, className = '' }: NoResultsProps) {
       xmlns="http://www.w3.org/2000/svg"
       aria-hidden="true"
     >
-      <circle cx="21" cy="21" r="14" stroke="#C8E6C9" strokeWidth="3" fill="#E8F5E9" />
+      <circle cx="21" cy="21" r="14" stroke="#D3DCC7" strokeWidth="3" fill="#E4EADB" />
       <path
         d="M31 31l8 8"
-        stroke="#C8E6C9"
+        stroke="#D3DCC7"
         strokeWidth="3"
         strokeLinecap="round"
       />
       <path
         d="M17 21h8M21 17v8"
-        stroke="#2E7D32"
+        stroke="#17603A"
         strokeWidth="2"
         strokeLinecap="round"
       />

@@ -1,5 +1,5 @@
 // src/components/ui/PageWrapper.tsx
-import { motion } from 'framer-motion';
+import { motion, useReducedMotion } from 'framer-motion';
 
 // ─────────────────────────────────────────────────────────────
 // Types
@@ -59,6 +59,10 @@ const pageVariants = {
  * ```
  */
 export function PageWrapper({ children, className = '', noPadding = false }: PageWrapperProps) {
+  const reduce = useReducedMotion();
+  if (reduce) {
+    return <div className={`${noPadding ? '' : 'min-h-screen'} ${className}`}>{children}</div>;
+  }
   return (
     <motion.div
       variants={pageVariants}
@@ -105,10 +109,14 @@ interface AnimatedSectionProps {
 }
 
 export function AnimatedSection({ children, className = '', custom = 0 }: AnimatedSectionProps) {
+  const reduce = useReducedMotion();
+  if (reduce) {
+    return <div className={className}>{children}</div>;
+  }
   return (
     <motion.div
       variants={sectionVariants}
-      initial="hidden"
+      initial={false}
       animate="visible"
       custom={custom}
       className={className}

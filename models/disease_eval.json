@@ -1,0 +1,24 @@
+{
+  "per_class": 20,
+  "onnx": {
+    "raw": {
+      "n": 440,
+      "top1": 0.8432,
+      "top3": 0.9795,
+      "mean_margin": 0.7237
+    },
+    "unit": {
+      "n": 440,
+      "top1": 0.0455,
+      "top3": 0.1364,
+      "mean_margin": 0.1563
+    },
+    "pm1": {
+      "n": 440,
+      "top1": 0.0455,
+      "top3": 0.1364,
+      "mean_margin": 0.2017
+    }
+  },
+  "h5_error": "AttributeError: module 'tensorflow' has no attribute 'keras'"
+}

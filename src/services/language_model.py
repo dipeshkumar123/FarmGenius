@@ -1,7 +1,11 @@
 import logging
+import re
+import threading
 from typing import Dict, List, Optional, Any
 import json
 from pathlib import Path
+
+import requests
 
 try:
     from deep_translator import GoogleTranslator
@@ -38,6 +42,9 @@ class LanguageModel:
         else:
             self.translator_available = False
             logger.warning("deep-translator not available – translation features disabled")
+        #: Results are cached per target language and source text so repeated
+        #: identical answers do not hit the translation providers again.
+        self._translation_cache: Dict[tuple, str] = {}
         self.supported_languages = {
             'en': 'English',
             'es': 'Spanish',
@@ -48,7 +55,12 @@ class LanguageModel:
             'ru': 'Russian',
             'hi': 'Hindi',
             'bn': 'Bengali',
-            'ar': 'Arabic'
+            'ar': 'Arabic',
+            # The six languages the FarmGenius UI offers.
+            'kn': 'Kannada',
+            'te': 'Telugu',
+            'ta': 'Tamil',
+            'mr': 'Marathi',
         }
         self._load_translations()
         
@@ -139,40 +151,125 @@ class LanguageModel:
                 'message': f'Error detecting language: {str(e)}'
             }
             
+    MAX_TRANSLATION_CHARS = 450
+    MAX_CACHE_ENTRIES = 500
+    #: Google is called in a worker thread and abandoned after this long so a
+    #: hung request cannot delay the keyless fallback (or the answer).
+    GOOGLE_TIMEOUT_SECONDS = 3.0
+
     def translate(self, text: str, target_lang: str, source_lang: Optional[str] = None) -> str:
         """
         Translate text to the target language.
-        
-        Args:
-            text (str): Text to translate
-            target_lang (str): Target language code
-            source_lang (str, optional): Source language code
-            
-        Returns:
-            str: Translated text
+
+        Tries Google first (via deep-translator) and then MyMemory, a keyless
+        provider. Returns the original text when every provider fails, so a
+        translation outage never breaks the answer.
         """
-        try:
-            if not self.translator_available:
-                logger.warning("Translation not available, returning original text")
-                return text
-                
-            # Check if translation exists in cache
-            if target_lang in self.translations:
-                # TODO: Implement translation caching
-                pass
-            
-            # Use deep-translator (GoogleTranslator)
-            translator = GoogleTranslator(
-                source=source_lang or 'auto',
-                target=target_lang
+        if not text or not text.strip() or not target_lang or target_lang == 'en':
+            return text
+
+        cache_key = (target_lang, source_lang or 'auto', text)
+        cached = self._translation_cache.get(cache_key)
+        if cached:
+            return cached
+
+        for provider in (self._translate_with_google, self._translate_with_mymemory):
+            translated = provider(text, target_lang, source_lang)
+            if translated and translated.strip():
+                if len(self._translation_cache) >= self.MAX_CACHE_ENTRIES:
+                    self._translation_cache.clear()
+                self._translation_cache[cache_key] = translated
+                return translated
+
+        logger.warning("Translation to %s unavailable; returning the original text", target_lang)
+        return text
+
+    def _translate_with_google(
+        self, text: str, target_lang: str, source_lang: Optional[str] = None
+    ) -> Optional[str]:
+        if not getattr(self, "translator_available", False):
+            return None
+
+        outcome: Dict[str, str] = {}
+
+        def run() -> None:
+            try:
+                translator = GoogleTranslator(source=source_lang or 'auto', target=target_lang)
+                outcome["text"] = translator.translate(text)
+            except Exception as e:  # rate limits, network errors, malformed responses
+                outcome["error"] = type(e).__name__
+
+        worker = threading.Thread(target=run, daemon=True, name="fg-google-translate")
+        worker.start()
+        worker.join(timeout=self.GOOGLE_TIMEOUT_SECONDS)
+
+        if worker.is_alive():
+            # The worker is a daemon: it is abandoned, not waited on, so the
+            # caller can fall through to MyMemory immediately.
+            logger.warning(
+                "Google translation timed out after %.1fs; trying fallback",
+                self.GOOGLE_TIMEOUT_SECONDS,
             )
-            translated = translator.translate(text)
-            
-            return translated if translated else text
-            
-        except Exception as e:
-            logger.error(f"Error translating text: {str(e)}")
-            return text  # Return original text if translation fails
+            return None
+        if "error" in outcome:
+            logger.warning("Google translation failed (%s); trying fallback", outcome["error"])
+            return None
+
+        translated = outcome.get("text")
+        return translated if translated else None
+
+    def _translate_with_mymemory(
+        self, text: str, target_lang: str, source_lang: Optional[str] = None
+    ) -> Optional[str]:
+        """Keyless fallback provider (https://mymemory.translated.net)."""
+        source = source_lang if source_lang and source_lang != 'auto' else 'en'
+        if source == target_lang:
+            return text
+
+        parts: List[str] = []
+        for chunk in self._translation_chunks(text):
+            try:
+                response = requests.get(
+                    "https://api.mymemory.translated.net/get",
+                    params={"q": chunk, "langpair": f"{source}|{target_lang}"},
+                    timeout=6,
+                )
+                response.raise_for_status()
+                payload = response.json()
+            except Exception as e:
+                logger.warning("MyMemory translation failed (%s)", type(e).__name__)
+                return None
+
+            translated = str((payload.get("responseData") or {}).get("translatedText") or "").strip()
+            if not translated:
+                return None
+            upper = translated.upper()
+            if "MYMEMORY WARNING" in upper or "QUERY LENGTH LIMIT" in upper:
+                return None
+            parts.append(translated)
+
+        return ' '.join(parts) if parts else None
+
+    @classmethod
+    def _translation_chunks(cls, text: str) -> List[str]:
+        """Split text into provider-sized chunks, preferring sentence breaks."""
+        chunks: List[str] = []
+        current = ''
+        for piece in re.findall(r'[^.!?\n]+[.!?\n]*', text):
+            if len(current) + len(piece) <= cls.MAX_TRANSLATION_CHARS:
+                current += piece
+                continue
+            if current.strip():
+                chunks.append(current)
+            if len(piece) <= cls.MAX_TRANSLATION_CHARS:
+                current = piece
+            else:
+                for index in range(0, len(piece), cls.MAX_TRANSLATION_CHARS):
+                    chunks.append(piece[index:index + cls.MAX_TRANSLATION_CHARS])
+                current = ''
+        if current.strip():
+            chunks.append(current)
+        return chunks or [text]
             
     def get_supported_languages(self) -> Dict[str, str]:
         """

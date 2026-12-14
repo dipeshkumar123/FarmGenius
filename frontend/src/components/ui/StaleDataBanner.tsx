@@ -103,8 +103,7 @@ export function StaleDataBanner({
           }}
           className={`
             flex items-center gap-3 px-4 py-2.5 mx-0
-            bg-amber-50 border border-amber-200 rounded-md
-            shadow-[0_2px_8px_rgba(239,108,0,0.12)]
+            bg-accent/15 border border-accent/40 rounded-md
             ${className}
           `}
           role="status"
@@ -121,14 +120,14 @@ export function StaleDataBanner({
             <Clock
               size={16}
               weight="fill"
-              className="text-amber-600"
+              className="text-accent-dark"
               aria-hidden="true"
             />
           </motion.div>
 
           {/* Text content */}
           <div className="flex-1 min-w-0">
-            <p className="text-sm font-noto text-amber-800 leading-tight">
+            <p className="text-sm font-noto text-soil leading-tight">
               {t('components.stale_banner.showing_cached', {
                 time: formatStaleDuration(staleSinceMinutes, t),
                 defaultValue: `Showing cached data from ${formatStaleDuration(staleSinceMinutes, t)}.`
@@ -136,7 +135,7 @@ export function StaleDataBanner({
               <button
                 onClick={onRefresh}
                 disabled={isRefreshing}
-                className="underline underline-offset-2 font-semibold hover:text-amber-900
+                className="underline underline-offset-2 font-semibold hover:text-ink
                            disabled:opacity-60 disabled:cursor-not-allowed transition-colors"
                 aria-label={t('components.stale_banner.aria_label_refresh_now', 'Refresh data now')}
               >
@@ -149,10 +148,10 @@ export function StaleDataBanner({
           <button
             onClick={onRefresh}
             disabled={isRefreshing}
-            className="shrink-0 flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs
-                       font-poppins font-semibold bg-amber-200 text-amber-900
-                       hover:bg-amber-300 active:scale-95 transition-all duration-200
-                       disabled:opacity-60 disabled:cursor-not-allowed min-h-[32px]"
+            className="shrink-0 flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs
+                       font-poppins font-semibold bg-accent/30 text-ink
+                       hover:bg-accent/50 transition-colors duration-150
+                       disabled:opacity-60 disabled:cursor-not-allowed min-h-[40px]"
             aria-label={isRefreshing ? t('components.stale_banner.aria_label_refreshing', 'Refreshing data…') : t('components.stale_banner.aria_label_refresh', 'Refresh data')}
           >
             <motion.span
@@ -172,9 +171,9 @@ export function StaleDataBanner({
           {dismissible && !isRefreshing && (
             <button
               onClick={() => setIsDismissed(true)}
-              className="shrink-0 flex items-center justify-center w-7 h-7 rounded-full
-                         text-amber-600 hover:bg-amber-200 active:scale-90
-                         transition-all duration-200"
+              className="shrink-0 flex items-center justify-center w-9 h-9 rounded-md
+                         text-accent-dark hover:bg-accent/25
+                         transition-colors duration-150"
               aria-label={t('components.stale_banner.aria_label_dismiss', 'Dismiss stale data warning')}
             >
               <X size={14} weight="bold" />
@@ -213,8 +212,8 @@ export function StaleIndicator({
       whileTap={{ scale: 0.95 }}
       onClick={onRefresh}
       className={`inline-flex items-center gap-1 px-2 py-1 rounded-full
-                 bg-amber-100 text-amber-700 text-xs font-poppins font-semibold
-                 cursor-pointer hover:bg-amber-200 transition-colors duration-150 ${className}`}
+                 bg-accent/25 text-soil text-xs font-poppins font-semibold
+                 cursor-pointer hover:bg-accent/40 transition-colors duration-150 ${className}`}
       disabled={!onRefresh}
       aria-label={t('components.stale_banner.aria_label_indicator', {
         time: formatStaleDuration(staleSinceMinutes, t),

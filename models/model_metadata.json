@@ -1,0 +1,37 @@
+{
+  "crop": {
+    "name": "RandomForest crop recommender (StandardScaler + GridSearchCV)",
+    "version": "2.0.0",
+    "algorithm": "RandomForestClassifier",
+    "feature_names": [
+      "N",
+      "P",
+      "K",
+      "ph",
+      "EC",
+      "S",
+      "Cu",
+      "Fe",
+      "Mn",
+      "Zn",
+      "B"
+    ],
+    "n_classes": 15,
+    "accuracy": 0.7917,
+    "top3_accuracy": 0.9792,
+    "macro_f1": 0.7909,
+    "cv_best_accuracy": 0.7448,
+    "best_params": {
+      "max_depth": null,
+      "max_features": "sqrt",
+      "min_samples_leaf": 1,
+      "min_samples_split": 5,
+      "n_estimators": 300
+    },
+    "evaluated_on": "stratified 80/20 holdout of dataset/processed/processed_crop_data.csv (raw, 1200 rows)",
+    "n_train": 960,
+    "n_eval": 240,
+    "date": "2026-12-06T13:40:44.755680+00:00",
+    "notes": "Trained on raw soil features with a single StandardScaler fit on the training split; inference scales raw inputs exactly once. Accuracy ceiling is limited by heavy overlap between the synthetic per-crop soil ranges."
+  }
+}

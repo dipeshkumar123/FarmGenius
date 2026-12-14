@@ -1,4 +1,4 @@
-@import url('https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700;800&family=Noto+Sans:wght@400;500;600;700&family=Noto+Sans+Devanagari:wght@400;500;600;700&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Mukta:wght@300;400;500;600;700;800&family=Newsreader:opsz,wght@6..72,300;6..72,400;6..72,500;6..72,600&display=swap');
 
 @tailwind base;
 @tailwind components;
@@ -6,20 +6,21 @@
 
 @layer base {
   :root {
-    --primary: #2E7D32;
-    --primary-light: #60AD5E;
-    --primary-dark: #1B5E20;
-    --accent: #F9A825;
-    --accent-dark: #F57F17;
-    --bg: #F1F8E9;
-    --surface: #FFFFFF;
-    --surface-variant: #E8F5E9;
-    --text-primary: #1B2B1D;
-    --text-secondary: #546E7A;
-    --error: #C62828;
-    --warning: #EF6C00;
-    --success: #388E3C;
-    --divider: #C8E6C9;
+    --primary: #17603A;
+    --primary-light: #2E8B57;
+    --primary-dark: #0E4227;
+    --accent: #E9A11B;
+    --accent-dark: #C4800D;
+    --bg: #EFF2E7;
+    --surface: #FBFCF6;
+    --surface-variant: #E4EADB;
+    --text-primary: #10241A;
+    --text-secondary: #5B6B5F;
+    --error: #A82A22;
+    --warning: #B84A22;
+    --success: #1F7047;
+    --divider: #D3DCC7;
+    --ink: #10241A;
   }
 
   * {
@@ -29,121 +30,179 @@
 
   html {
     scroll-behavior: smooth;
+    -webkit-text-size-adjust: 100%;
   }
 
   body {
     @apply bg-bg font-noto text-text-primary antialiased;
     min-height: 100vh;
     overflow-x: hidden;
+    /* Faint printed grid: the page reads as an almanac leaf, not a slide. */
+    background-image: radial-gradient(rgba(16, 36, 26, 0.055) 1px, transparent 1px);
+    background-size: 22px 22px;
+    background-position: -1px -1px;
+    font-size: 16px;
+    line-height: 1.5;
   }
 
   h1, h2, h3, h4, h5, h6 {
-    @apply font-poppins font-semibold;
+    @apply font-poppins font-extrabold text-ink;
+    letter-spacing: -0.02em;
+    line-height: 1.08;
   }
 
   ::selection {
-    background: rgba(46, 125, 50, 0.2);
+    background: rgba(233, 161, 27, 0.35);
+  }
+
+  /* Visible focus ring for keyboard users */
+  :focus-visible {
+    outline: 3px solid #E9A11B;
+    outline-offset: 2px;
+    border-radius: 3px;
+  }
+
+  /* Skip link — visually hidden until focused */
+  .skip-link {
+    position: fixed;
+    top: 0.75rem;
+    left: 0.75rem;
+    z-index: 200;
+    transform: translateY(-200%);
+    transition: transform 0.15s ease-out;
+    @apply bg-ink text-white font-poppins font-semibold px-4 py-3 rounded-md;
+  }
+  .skip-link:focus {
+    transform: translateY(0);
+  }
+
+  /* Respect the OS reduced-motion preference */
+  @media (prefers-reduced-motion: reduce) {
+    html {
+      scroll-behavior: auto;
+    }
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
   }
 
   /* Custom scrollbar */
   ::-webkit-scrollbar {
-    width: 6px;
-    height: 6px;
+    width: 8px;
+    height: 8px;
   }
   ::-webkit-scrollbar-track {
-    background: #F1F8E9;
+    background: transparent;
   }
   ::-webkit-scrollbar-thumb {
-    background: #C8E6C9;
+    background: #C9D3BF;
     border-radius: 100px;
   }
   ::-webkit-scrollbar-thumb:hover {
-    background: #60AD5E;
+    background: #9CAB92;
   }
 }
 
 @layer components {
-  /* Button variants */
+  /* ── Buttons ─────────────────────────────────────────────────────────── */
   .btn-primary {
-    @apply bg-primary text-white font-poppins font-semibold py-3 px-6 rounded-full
-           hover:bg-primary-dark active:scale-95 transition-all duration-200
-           disabled:opacity-50 disabled:cursor-not-allowed
-           shadow-sm hover:shadow-md;
+    @apply inline-flex items-center justify-center gap-2 bg-primary text-white font-poppins font-bold
+           py-3.5 px-6 rounded-md border border-primary-dark
+           hover:bg-primary-dark active:translate-y-px transition-colors duration-150
+           disabled:opacity-50 disabled:cursor-not-allowed min-h-[48px];
   }
 
   .btn-secondary {
-    @apply bg-surface-variant text-primary font-poppins font-semibold py-3 px-6 rounded-full
-           border-2 border-primary hover:bg-primary hover:text-white active:scale-95
-           transition-all duration-200 disabled:opacity-50 disabled:cursor-not-allowed;
+    @apply inline-flex items-center justify-center gap-2 bg-transparent text-primary font-poppins font-bold
+           py-3.5 px-6 rounded-md border border-ink/25 hover:border-ink hover:bg-surface
+           active:translate-y-px transition-colors duration-150
+           disabled:opacity-50 disabled:cursor-not-allowed min-h-[48px];
   }
 
   .btn-accent {
-    @apply bg-accent text-text-primary font-poppins font-semibold py-3 px-6 rounded-full
-           hover:bg-accent-dark active:scale-95 transition-all duration-200
-           shadow-accent disabled:opacity-50 disabled:cursor-not-allowed;
+    @apply inline-flex items-center justify-center gap-2 bg-accent text-ink font-poppins font-bold
+           py-3.5 px-6 rounded-md border border-accent-dark
+           hover:bg-accent-dark hover:text-white active:translate-y-px transition-colors duration-150
+           disabled:opacity-50 disabled:cursor-not-allowed min-h-[48px];
   }
 
   .btn-ghost {
-    @apply text-primary font-poppins font-semibold py-3 px-6 rounded-full
-           hover:bg-surface-variant active:scale-95 transition-all duration-200;
+    @apply inline-flex items-center justify-center gap-2 text-ink font-poppins font-semibold
+           py-3 px-5 rounded-md hover:bg-surface-variant active:translate-y-px
+           transition-colors duration-150 min-h-[44px];
   }
 
-  /* Card */
+  /* ── Surfaces ────────────────────────────────────────────────────────── */
   .card {
-    @apply bg-white rounded-md shadow-card hover:shadow-card-hover 
-           transition-all duration-300 overflow-hidden;
+    @apply bg-surface rounded-md border border-farm-divider overflow-hidden;
   }
 
   .card-glass {
-    @apply rounded-md border border-white/40
-           transition-all duration-300;
-    background: rgba(255, 255, 255, 0.75);
-    backdrop-filter: blur(12px);
-    -webkit-backdrop-filter: blur(12px);
-    box-shadow: 0 4px 12px rgba(46, 125, 50, 0.08);
+    @apply bg-surface rounded-md border border-farm-divider overflow-hidden;
   }
 
-  /* Input */
+  /* A ruled panel — the default content block of the app. */
+  .panel {
+    @apply bg-surface rounded-md border border-farm-divider overflow-hidden;
+  }
+
+  /* ── Form fields ─────────────────────────────────────────────────────── */
   .input-field {
-    @apply w-full bg-surface-variant rounded-sm border border-transparent
-           text-text-primary font-noto text-base py-3 px-4
+    @apply w-full bg-surface rounded-md border border-ink/20
+           text-text-primary font-noto text-base py-3.5 px-4
            focus:outline-none focus:border-primary focus:ring-2 focus:ring-primary/20
-           transition-all duration-200 placeholder-text-secondary;
+           transition-colors duration-150 placeholder:text-ink-mute/80 min-h-[52px];
   }
 
-  /* Shimmer */
+  /* ── Text utilities ──────────────────────────────────────────────────── */
+  .label {
+    @apply font-poppins font-semibold text-xs text-ink-mute tracking-wide;
+  }
+
+  .figure {
+    @apply font-num tabular-nums font-medium text-ink;
+    letter-spacing: -0.015em;
+  }
+
+  /* ── Shimmer ─────────────────────────────────────────────────────────── */
   .shimmer {
     background: linear-gradient(
       90deg,
-      #E8F5E9 25%,
-      #F1F8E9 50%,
-      #E8F5E9 75%
+      #E4EADB 25%,
+      #EFF2E7 50%,
+      #E4EADB 75%
     );
     background-size: 200% 100%;
     animation: shimmer 1.5s linear infinite;
   }
 
-  /* Badge */
+  /* ── Badges ──────────────────────────────────────────────────────────── */
   .badge {
-    @apply inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-poppins font-semibold;
+    @apply inline-flex items-center gap-1.5 px-2.5 py-1 rounded-sm text-xs font-poppins font-bold
+           border;
   }
 
   .badge-green {
-    @apply badge bg-surface-variant text-primary;
+    @apply badge bg-primary/10 text-primary border-primary/25;
   }
 
   .badge-gold {
-    @apply badge bg-amber-100 text-amber-700;
+    @apply badge bg-accent/15 text-accent-dark border-accent/40;
   }
 
   .badge-red {
-    @apply badge bg-red-100 text-farm-error;
+    @apply badge bg-farm-error/10 text-farm-error border-farm-error/25;
   }
 
-  /* Nav item */
+  /* ── Nav ─────────────────────────────────────────────────────────────── */
   .nav-item {
     @apply flex flex-col items-center gap-1 py-2 px-4 rounded-md
-           text-text-secondary transition-all duration-200
+           text-text-secondary transition-colors duration-150
            hover:text-primary hover:bg-surface-variant cursor-pointer;
   }
 
@@ -151,12 +210,48 @@
     @apply text-primary bg-surface-variant;
   }
 
-  /* Section heading */
   .section-title {
-    @apply font-poppins font-semibold text-lg text-text-primary;
+    @apply font-poppins font-extrabold text-lg text-ink;
   }
 
-  /* Price up/down */
+  /* ── Page frame ──────────────────────────────────────────────────────── */
+  /* One width, one gutter, one bottom clearance for every page. */
+  .page-frame {
+    @apply w-full max-w-3xl lg:max-w-4xl mx-auto px-4 sm:px-6 py-5 pb-24;
+  }
+
+  /* The quiet meta line under a page title: place, date, source. */
+  .masthead-meta {
+    @apply mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 font-noto text-sm text-ink-mute;
+  }
+
+  /* A one-line message above content. Same shape for warning and error. */
+  .notice {
+    @apply mb-4 flex items-start gap-2.5 rounded-md border px-3.5 py-3 font-noto text-sm leading-snug;
+  }
+  .notice-warning {
+    @apply notice border-accent/50 bg-accent/15 text-soil;
+  }
+  .notice-error {
+    @apply notice border-farm-error/30 bg-farm-error/10 text-farm-error;
+  }
+
+  /* Switch track used by settings rows. */
+  .switch-track {
+    @apply w-12 h-7 bg-ink-line rounded-full relative transition-colors duration-150
+           peer-checked:bg-primary
+           after:content-[''] after:absolute after:top-[3px] after:left-[3px]
+           after:bg-surface after:border after:border-ink/20 after:rounded-full
+           after:h-[22px] after:w-[22px] after:transition-transform after:duration-150
+           peer-checked:after:translate-x-5;
+  }
+
+  /* A settings row: icon, label, control. */
+  .settings-row {
+    @apply flex items-center justify-between gap-3 p-3 min-h-[56px] border-b border-farm-divider last:border-b-0;
+  }
+
+  /* ── Prices ──────────────────────────────────────────────────────────── */
   .price-up {
     @apply text-farm-success font-semibold;
   }
@@ -166,60 +261,45 @@
   }
 
   .price-neutral {
-    @apply text-text-secondary font-semibold;
+    @apply text-ink-mute font-semibold;
   }
 
-  /* Chat bubbles */
+  /* ── Chat bubbles ────────────────────────────────────────────────────── */
   .bubble-bot {
-    @apply bg-white text-text-primary rounded-lg rounded-tl-none
-           shadow-card px-4 py-3 max-w-xs lg:max-w-md;
-  }
-
-  .bubble-user {
-    @apply bg-primary text-white rounded-lg rounded-tr-none
+    @apply bg-surface text-text-primary rounded-md rounded-tl-none border border-farm-divider
            px-4 py-3 max-w-xs lg:max-w-md;
   }
 
-  /* Progress bar */
+  .bubble-user {
+    @apply bg-primary text-white rounded-md rounded-tr-none
+           px-4 py-3 max-w-xs lg:max-w-md;
+  }
+
+  /* ── Misc ────────────────────────────────────────────────────────────── */
   .progress-bar {
     @apply h-2 rounded-full overflow-hidden bg-surface-variant;
   }
 
-  /* Quick action button */
   .quick-action {
-    @apply flex flex-col items-center justify-center gap-2
-           bg-white rounded-md p-4 shadow-card
-           hover:shadow-card-hover hover:-translate-y-1
-           active:scale-95 cursor-pointer transition-all duration-200
-           border border-transparent hover:border-primary/20;
+    @apply flex flex-col items-start justify-between gap-2 bg-surface rounded-md p-4
+           border border-farm-divider hover:border-ink/40
+           active:translate-y-px cursor-pointer transition-colors duration-150;
   }
 }
 
 @layer utilities {
   .text-gradient-primary {
-    background: linear-gradient(135deg, #1B5E20 0%, #60AD5E 100%);
-    -webkit-background-clip: text;
-    -webkit-text-fill-color: transparent;
-    background-clip: text;
+    color: #17603A;
   }
 
   .text-gradient-gold {
-    background: linear-gradient(135deg, #F57F17 0%, #F9A825 100%);
-    -webkit-background-clip: text;
-    -webkit-text-fill-color: transparent;
-    background-clip: text;
+    color: #C4800D;
   }
 
   .bg-glass {
-    background: rgba(255, 255, 255, 0.8);
-    backdrop-filter: blur(12px);
-    -webkit-backdrop-filter: blur(12px);
-  }
-
-  .border-gradient {
-    border: 1px solid transparent;
-    background-clip: padding-box;
-    -webkit-background-clip: padding-box;
+    background: rgba(251, 252, 246, 0.92);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
   }
 
   /* Hide scrollbar but keep scrolling */
@@ -229,5 +309,13 @@
   .scrollbar-hide {
     -ms-overflow-style: none;
     scrollbar-width: none;
+  }
+
+  .rule-top {
+    border-top: 2px solid #10241A;
+  }
+
+  .rule-bottom {
+    border-bottom: 2px solid #10241A;
   }
 }

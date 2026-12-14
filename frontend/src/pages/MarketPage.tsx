@@ -1,7 +1,7 @@
 // src/pages/MarketPage.tsx
-import React, { useState, useMemo, useEffect } from 'react';
-import { useTranslation } from 'react-i18next';
-import { motion, AnimatePresence } from 'framer-motion';
+import React, { useState, useMemo, useEffect } from "react";
+import { useTranslation } from "react-i18next";
+import { motion, AnimatePresence } from "framer-motion";
 import {
   MagnifyingGlass,
   TrendUp,
@@ -9,9 +9,8 @@ import {
   Minus,
   CaretDown,
   MapPin,
-  Robot,
   X,
-} from 'phosphor-react';
+} from "phosphor-react";
 import {
   LineChart,
   Line,
@@ -20,10 +19,13 @@ import {
   CartesianGrid,
   Tooltip,
   ResponsiveContainer,
-} from 'recharts';
-import PageWrapper from '../components/ui/PageWrapper';
-import { useAppStore } from '../store/appStore';
-import apiClient from '../api/client';
+} from "recharts";
+import PageWrapper from "../components/ui/PageWrapper";
+import PageHeader from "../components/ui/PageHeader";
+import { LoadingCard } from "../components/ui/LoadingCard";
+import { useAppStore } from "../store/appStore";
+import { priceService } from "../api/services";
+import type { PriceResponse, PriceTrendsResponse } from "../api/types";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -32,71 +34,72 @@ interface CommodityPrice {
   name: string;
   emoji: string;
   price: number;
-  change: number;
   changePercent: number;
+  /** The mandi that actually reported the quote (never the user's district). */
   market: string;
   state: string;
-  category: string;
+  category: Category;
   unit: string;
-  updated: string;
+  estimated: boolean;
+  date: string;
+  scope: PriceResponse["scope"];
+  /** Loaded with the list; the expanded card reuses it instead of refetching. */
+  trend: PriceTrendsResponse | null;
 }
 
-type SortKey = 'name' | 'price' | 'change';
-type Category = 'All' | 'Cereals' | 'Pulses' | 'Vegetables' | 'Spices' | 'Oilseeds' | 'Others';
+type SortKey = "name" | "price" | "change";
+type Category =
+  | "All"
+  | "Cereals"
+  | "Pulses"
+  | "Vegetables"
+  | "Spices"
+  | "Oilseeds"
+  | "Others";
 
-// ─── Mock data ────────────────────────────────────────────────────────────────
-
-const mockPrices: CommodityPrice[] = [
-  { id: 1, name: 'Wheat', emoji: '🌾', price: 2180, change: 35, changePercent: 1.6, market: 'Hubballi APMC', state: 'Karnataka', category: 'Cereals', unit: 'quintal', updated: '2h ago' },
-  { id: 2, name: 'Maize', emoji: '🌽', price: 1920, change: -20, changePercent: -1.0, market: 'Davangere APMC', state: 'Karnataka', category: 'Cereals', unit: 'quintal', updated: '3h ago' },
-  { id: 3, name: 'Soybean', emoji: '🫘', price: 4420, change: 0, changePercent: 0, market: 'Dharwad APMC', state: 'Karnataka', category: 'Oilseeds', unit: 'quintal', updated: '1h ago' },
-  { id: 4, name: 'Rice (Fine)', emoji: '🍚', price: 2060, change: 40, changePercent: 2.0, market: 'Bengaluru APMC', state: 'Karnataka', category: 'Cereals', unit: 'quintal', updated: '4h ago' },
-  { id: 5, name: 'Tomato', emoji: '🍅', price: 1580, change: -280, changePercent: -15.0, market: 'Kolar APMC', state: 'Karnataka', category: 'Vegetables', unit: 'quintal', updated: '5h ago' },
-  { id: 6, name: 'Onion', emoji: '🧅', price: 2350, change: 120, changePercent: 5.4, market: 'Bellary APMC', state: 'Karnataka', category: 'Vegetables', unit: 'quintal', updated: '2h ago' },
-  { id: 7, name: 'Cotton', emoji: '🌿', price: 6150, change: -80, changePercent: -1.3, market: 'Haveri APMC', state: 'Karnataka', category: 'Others', unit: 'quintal', updated: '1h ago' },
-  { id: 8, name: 'Chickpea', emoji: '🫘', price: 5600, change: 150, changePercent: 2.8, market: 'Bidar APMC', state: 'Karnataka', category: 'Pulses', unit: 'quintal', updated: '6h ago' },
+const CATEGORIES: Category[] = [
+  "All",
+  "Cereals",
+  "Pulses",
+  "Vegetables",
+  "Spices",
+  "Oilseeds",
+  "Others",
 ];
 
-const CATEGORIES: Category[] = ['All', 'Cereals', 'Pulses', 'Vegetables', 'Spices', 'Oilseeds', 'Others'];
-
-// Generate 7-day price trend from a base price
-function generateTrend(basePrice: number, change: number): { day: string; price: number }[] {
-  const days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Today'];
-  return days.map((day, i) => ({
-    day,
-    price: Math.round(basePrice - change * (6 - i) + (Math.random() - 0.5) * basePrice * 0.02),
-  }));
-}
-
-const nearbyMarkets = [
-  { name: 'Hubli APMC', distance: '12 km', priceOffset: -30 },
-  { name: 'Dharwad APMC', distance: '8 km', priceOffset: 0 },
-  { name: 'Belgaum APMC', distance: '74 km', priceOffset: 45 },
-  { name: 'Gadag APMC', distance: '35 km', priceOffset: -15 },
+const COMMODITIES: { name: string; category: Category; emoji: string }[] = [
+  { name: "Wheat", category: "Cereals", emoji: "🌾" },
+  { name: "Maize", category: "Cereals", emoji: "🌽" },
+  { name: "Rice", category: "Cereals", emoji: "🍚" },
+  { name: "Soybean", category: "Oilseeds", emoji: "🫘" },
+  { name: "Cotton", category: "Oilseeds", emoji: "☁️" },
+  { name: "Tomato", category: "Vegetables", emoji: "🍅" },
+  { name: "Onion", category: "Vegetables", emoji: "🧅" },
+  { name: "Chickpea", category: "Pulses", emoji: "🫛" },
 ];
 
 // ─── Price Change Indicator ───────────────────────────────────────────────────
 
-function PriceChange({ change, changePercent }: { change: number; changePercent: number }) {
-  if (change > 0) {
+function PriceChange({ changePercent }: { changePercent: number }) {
+  if (changePercent > 0) {
     return (
-      <span className="flex items-center gap-0.5 price-up text-sm">
-        <TrendUp size={14} weight="bold" />
-        +{changePercent.toFixed(1)}%
+      <span className="inline-flex items-center gap-1 price-up text-xs">
+        <TrendUp size={12} weight="bold" aria-hidden="true" />+
+        {changePercent.toFixed(1)}%
       </span>
     );
   }
-  if (change < 0) {
+  if (changePercent < 0) {
     return (
-      <span className="flex items-center gap-0.5 price-down text-sm">
-        <TrendDown size={14} weight="bold" />
+      <span className="inline-flex items-center gap-1 price-down text-xs">
+        <TrendDown size={12} weight="bold" aria-hidden="true" />
         {changePercent.toFixed(1)}%
       </span>
     );
   }
   return (
-    <span className="flex items-center gap-0.5 price-neutral text-sm">
-      <Minus size={14} weight="bold" />
+    <span className="inline-flex items-center gap-1 price-neutral text-xs">
+      <Minus size={12} weight="bold" aria-hidden="true" />
       0.0%
     </span>
   );
@@ -105,43 +108,24 @@ function PriceChange({ change, changePercent }: { change: number; changePercent:
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
 const getCropKey = (name: string) => {
-  return name.toLowerCase().replace(/ \((.+)\)/, '_$1').replace(/ /g, '_');
+  return name
+    .toLowerCase()
+    .replace(/ \( (.+) \)/, "_$1")
+    .replace(/ /g, "_");
 };
 
-const formatUpdatedTime = (updated: string, t: any) => {
-  const normalized = updated.toLowerCase().trim();
-  if (normalized === 'just now') {
-    return t('components.stale_banner.time.just_now', 'just now');
-  }
-  const matchHours = normalized.match(/^(\d+)\s*h\s*ago$/);
-  if (matchHours) {
-    const count = parseInt(matchHours[1], 10);
-    if (count === 1) {
-      return t('components.stale_banner.time.hour', '1 hour ago');
-    }
-    return t('components.stale_banner.time.hours', { count, defaultValue: `${count} hours ago` });
-  }
-  return updated; // fallback
+const LOCALES: Record<string, string> = {
+  en: "en-IN",
+  hi: "hi-IN",
+  kn: "kn-IN",
+  te: "te-IN",
+  ta: "ta-IN",
+  mr: "mr-IN",
 };
 
-const translateDay = (day: string, t: any, locale: string) => {
-  if (day.toLowerCase() === 'today') {
-    return t('weather.today', 'Today');
-  }
-  const dayIndexMap: Record<string, number> = {
-    Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6
-  };
-  const idx = dayIndexMap[day];
-  if (idx !== undefined) {
-    const baseDate = new Date(2026, 5, 28 + idx); // June 28, 2026 is Sunday
-    return baseDate.toLocaleDateString(locale, { weekday: 'short' });
-  }
-  return day;
-};
+// ─── Ledger Row ───────────────────────────────────────────────────────────────
 
-// ─── Commodity Card ───────────────────────────────────────────────────────────
-
-function CommodityCard({
+function CommodityRow({
   item,
   isExpanded,
   onToggle,
@@ -151,381 +135,593 @@ function CommodityCard({
   onToggle: () => void;
 }) {
   const { t, i18n } = useTranslation();
-  const localeMap: Record<string, string> = {
-    en: 'en-IN',
-    hi: 'hi-IN',
-    kn: 'kn-IN',
-    te: 'te-IN',
-    ta: 'ta-IN',
-    mr: 'mr-IN',
-  };
-  const currentLocale = localeMap[i18n.language] || 'en-IN';
-  const trendData = useMemo(() => generateTrend(item.price, item.change), [item.price, item.change]);
-  const trendColor = item.change >= 0 ? '#2E7D32' : '#C62828';
+  const currentLocale = LOCALES[i18n.language] || "en-IN";
+
+  // Built from the series the list already fetched — no request on expand.
+  const trendData = useMemo(
+    () =>
+      (item.trend?.points ?? []).map((point) => ({
+        day: new Date(point.date).toLocaleDateString(currentLocale, {
+          weekday: "short",
+        }),
+        price: point.modal_price,
+      })),
+    [item.trend, currentLocale],
+  );
+  const trendChange = item.trend?.summary?.change_pct ?? item.changePercent;
+  const trendColor = trendChange >= 0 ? "#1F7047" : "#A82A22";
+  const scopeNote =
+    !item.estimated && item.scope === "state"
+      ? t("market.scope_state", "state-wide")
+      : !item.estimated && item.scope === "national"
+        ? t("market.scope_national", "national")
+        : null;
+  const quoteDate = new Date(item.date).toLocaleDateString(currentLocale, {
+    day: "2-digit",
+    month: "short",
+  });
 
   return (
-    <motion.div
-      layout
-      className="card overflow-hidden"
-    >
-      {/* Card row */}
+    <li className="border-b border-farm-divider last:border-b-0">
       <motion.button
         onClick={onToggle}
-        className="w-full flex items-center gap-3 p-4 text-left hover:bg-surface-variant/30 transition-colors"
-        whileTap={{ scale: 0.99 }}
+        aria-expanded={isExpanded}
+        className="w-full flex items-center gap-3 sm:gap-5 py-4 text-left hover:bg-surface-variant/40 transition-colors"
+        whileTap={{ scale: 0.995 }}
       >
-        {/* Left: emoji + names */}
-        <div className="w-11 h-11 rounded-full bg-surface-variant flex items-center justify-center text-2xl shrink-0">
-          {item.emoji}
-        </div>
-        <div className="flex-1 min-w-0">
-          <p className="font-poppins font-semibold text-text-primary text-sm leading-tight">{t(`crops.${getCropKey(item.name)}`, item.name)}</p>
-          <div className="flex items-center gap-1 mt-0.5">
-            <MapPin size={10} className="text-text-secondary" />
-            <p className="text-text-secondary font-noto text-xs truncate">{item.market.replace(/\s*APMC/g, ` ${t('market.apmc_suffix', 'APMC')}`)}</p>
-          </div>
-        </div>
-        {/* Right: price + change */}
-        <div className="text-right shrink-0">
-          <p className="font-poppins font-bold text-text-primary text-base">
-            ₹{item.price.toLocaleString('en-IN')}
-            <span className="text-xs font-noto text-text-secondary font-normal">/{t(`market.unit.${item.unit}`, item.unit)}</span>
-          </p>
-          <PriceChange change={item.change} changePercent={item.changePercent} />
-          <p className="text-[10px] text-text-secondary font-noto mt-0.5">{formatUpdatedTime(item.updated, t)}</p>
-        </div>
-        {/* Expand indicator */}
-        <motion.div
-          animate={{ rotate: isExpanded ? 180 : 0 }}
-          transition={{ duration: 0.25 }}
-          className="shrink-0 ml-1"
+        <span
+          className="text-xl sm:text-2xl leading-none shrink-0"
+          aria-hidden="true"
         >
-          <CaretDown size={14} className="text-text-secondary" />
-        </motion.div>
+          {item.emoji}
+        </span>
+
+        <span className="flex-1 min-w-0">
+          <span className="block font-poppins font-bold text-ink text-base sm:text-lg leading-tight truncate">
+            {t(`crops.${getCropKey(item.name)}`, item.name)}
+          </span>
+          <span className="mt-0.5 flex items-center gap-1 text-ink-mute">
+            <MapPin
+              size={11}
+              weight="bold"
+              aria-hidden="true"
+              className="shrink-0"
+            />
+            <span className="font-noto text-xs truncate">
+              {item.market.replace(
+                /\s*APMC/g,
+                ` ${t("market.apmc_suffix", "APMC")}`,
+              )}
+              {scopeNote && (
+                <span className="text-ink-mute/70"> · {scopeNote}</span>
+              )}
+              <span className="sm:hidden"> · {quoteDate}</span>
+            </span>
+          </span>
+          {item.estimated && (
+            <span className="mt-1 block text-[11px] font-noto text-ink-mute/80">
+              {t("market.reference_label", "Reference estimate")}
+            </span>
+          )}
+        </span>
+
+        <span className="text-right shrink-0">
+          <span className="figure block text-[1.35rem] sm:text-2xl leading-none">
+            ₹{item.price.toLocaleString("en-IN")}
+          </span>
+          <span className="mt-1 hidden sm:flex items-center justify-end gap-1.5 text-[11px] text-ink-mute">
+            <span className="font-noto">
+              /{t(`market.unit.${item.unit}`, item.unit)}
+            </span>
+            {item.estimated ? (
+              <PriceChange changePercent={item.changePercent} />
+            ) : (
+              <span className="font-noto">{quoteDate}</span>
+            )}
+          </span>
+        </span>
+
+        <motion.span
+          animate={{ rotate: isExpanded ? 180 : 0 }}
+          transition={{ duration: 0.2 }}
+          className="shrink-0 text-ink-mute"
+        >
+          <CaretDown size={14} weight="bold" aria-hidden="true" />
+        </motion.span>
       </motion.button>
 
       {/* Expanded detail panel */}
       <AnimatePresence>
         {isExpanded && (
           <motion.div
-            initial={{ height: 0, opacity: 0 }}
-            animate={{ height: 'auto', opacity: 1 }}
+            initial={false}
+            animate={{ height: "auto", opacity: 1 }}
             exit={{ height: 0, opacity: 0 }}
-            transition={{ duration: 0.3, }}
+            transition={{ duration: 0.25 }}
             className="overflow-hidden"
           >
-            <div className="px-4 pb-4 border-t border-farm-divider pt-4 flex flex-col gap-4">
-              {/* 7-day chart */}
-              <div>
-                <p className="font-poppins font-semibold text-text-primary text-xs mb-2">
-                  {t('market.trend_title', { unit: t(`market.unit.${item.unit}`, item.unit) })}
+            <div className="px-1 pb-5 pt-3 border-t border-farm-divider">
+              <div className="flex items-baseline justify-between gap-3 mb-2">
+                <p className="font-poppins font-semibold text-ink text-sm">
+                  {t("market.trend_title", {
+                    unit: t(`market.unit.${item.unit}`, item.unit),
+                  })}
                 </p>
-                <ResponsiveContainer width="100%" height={140}>
-                  <LineChart data={trendData} margin={{ top: 4, right: 4, left: -20, bottom: 0 }}>
-                    <CartesianGrid strokeDasharray="3 3" stroke="#C8E6C9" />
-                    <XAxis dataKey="day" tick={{ fontSize: 10, fontFamily: 'Noto Sans' }} tickFormatter={(day) => translateDay(day, t, currentLocale)} />
-                    <YAxis tick={{ fontSize: 10, fontFamily: 'Noto Sans' }} />
-                    <Tooltip
-                      formatter={(v: any) => [`₹${v.toLocaleString('en-IN')}`, t(`crops.${getCropKey(item.name)}`, item.name)]}
-                      contentStyle={{ fontFamily: 'Poppins', fontSize: 12, borderRadius: 8 }}
-                    />
-                    <Line
-                      type="monotone"
-                      dataKey="price"
-                      stroke={trendColor}
-                      strokeWidth={2.5}
-                      dot={false}
-                      activeDot={{ r: 5, fill: trendColor }}
-                    />
-                  </LineChart>
-                </ResponsiveContainer>
+                {trendData.length > 0 && (
+                  <span className="text-xs font-noto text-ink-mute">
+                    {t("market.trend_summary_body", {
+                      change: `${trendChange >= 0 ? "+" : ""}${trendChange.toFixed(1)}%`,
+                      days: trendData.length,
+                      defaultValue: "{{change}} over {{days}} days",
+                    })}
+                  </span>
+                )}
               </div>
 
-              {/* AI forecast */}
-              <div className="bg-surface-variant rounded-md p-3 flex gap-2">
-                <Robot size={18} weight="fill" className="text-primary shrink-0 mt-0.5" />
-                <div>
-                  <p className="text-xs font-poppins font-semibold text-primary">{t('market.ai_forecast')}</p>
-                  <p className="text-xs font-noto text-text-secondary mt-0.5">
-                    {item.change >= 0
-                      ? t('market.forecast_up')
-                      : t('market.forecast_down')}
-                  </p>
-                </div>
-              </div>
-
-              {/* Nearby markets */}
-              <div>
-                <p className="font-poppins font-semibold text-text-primary text-xs mb-2">
-                  {t('market.nearby_markets')}
+              {trendData.length === 0 ? (
+                <p className="text-xs font-noto text-ink-mute py-8 text-center">
+                  {t(
+                    "market.trend_unavailable",
+                    "Trend data is not available right now.",
+                  )}
                 </p>
-                <div className="flex flex-col gap-1.5">
-                  {nearbyMarkets.map((m) => (
-                    <div
-                      key={m.name}
-                      className="flex justify-between items-center bg-surface-variant rounded-sm px-3 py-2"
+              ) : (
+                <>
+                  <ResponsiveContainer width="100%" height={150}>
+                    <LineChart
+                      data={trendData}
+                      margin={{ top: 6, right: 6, left: -18, bottom: 0 }}
                     >
-                      <div>
-                        <p className="font-noto text-xs text-text-primary font-semibold">
-                          {m.name.replace(/\s*APMC/g, ` ${t('market.apmc_suffix', 'APMC')}`)}
-                        </p>
-                        <p className="text-[10px] text-text-secondary">
-                          {m.distance.replace(/\s*km/g, ` ${t('market.distance_unit', 'km')}`)}
-                        </p>
-                      </div>
-                      <p className="font-poppins font-bold text-sm text-text-primary">
-                        ₹{(item.price + m.priceOffset).toLocaleString('en-IN')}
-                      </p>
-                    </div>
-                  ))}
-                </div>
-              </div>
+                      <CartesianGrid
+                        strokeDasharray="2 4"
+                        stroke="#D3DCC7"
+                        vertical={false}
+                      />
+                      <XAxis
+                        dataKey="day"
+                        tick={{ fontSize: 10, fontFamily: "Mukta" }}
+                        tickLine={false}
+                        axisLine={{ stroke: "#C9D3BF" }}
+                      />
+                      <YAxis
+                        tick={{ fontSize: 10, fontFamily: "Mukta" }}
+                        tickLine={false}
+                        axisLine={false}
+                        width={52}
+                      />
+                      <Tooltip
+                        formatter={(v: any) => [
+                          `₹${Number(v).toLocaleString("en-IN")}`,
+                          t(`crops.${getCropKey(item.name)}`, item.name),
+                        ]}
+                        contentStyle={{
+                          fontFamily: "Mukta",
+                          fontSize: 12,
+                          borderRadius: 6,
+                          border: "1px solid #D3DCC7",
+                          background: "#FBFCF6",
+                        }}
+                      />
+                      <Line
+                        type="monotone"
+                        dataKey="price"
+                        stroke={trendColor}
+                        strokeWidth={2.5}
+                        dot={false}
+                        activeDot={{ r: 5, fill: trendColor, strokeWidth: 0 }}
+                      />
+                    </LineChart>
+                  </ResponsiveContainer>
+                  <p className="text-[11px] text-ink-mute font-noto mt-2">
+                    {item.trend?.source === "live"
+                      ? t("market.trend_live", "Live market series.")
+                      : t(
+                          "market.trend_reference",
+                          "Reference series derived from the reference price, not observed mandi history.",
+                        )}
+                  </p>
+                </>
+              )}
             </div>
           </motion.div>
         )}
       </AnimatePresence>
-    </motion.div>
+    </li>
   );
 }
 
 // ─── Main Page ────────────────────────────────────────────────────────────────
 
 export default function MarketPage() {
-  const { t } = useTranslation();
-  const farmer = useAppStore((s) => s.farmer);
-  const district = farmer?.district ?? 'Dharwad';
-  const state = farmer?.state ?? 'Karnataka';
+  const { t, i18n } = useTranslation();
+  const user = useAppStore((s) => s.user);
+  const district = user?.district ?? "Dharwad";
+  const state = user?.state ?? "Karnataka";
 
-  const [search, setSearch] = useState('');
-  const [category, setCategory] = useState<Category>('All');
-  const [sortBy, setSortBy] = useState<SortKey>('name');
+  const [search, setSearch] = useState("");
+  const [category, setCategory] = useState<Category>("All");
+  const [sortBy, setSortBy] = useState<SortKey>("name");
   const [expandedId, setExpandedId] = useState<number | null>(null);
   const [showSort, setShowSort] = useState(false);
-  // BUG 10 FIX: Use real prices state; fall back to mockPrices
-  const [prices, setPrices] = useState<CommodityPrice[]>(mockPrices);
+  // Real prices only; empty until the API answers.
+  const [prices, setPrices] = useState<CommodityPrice[]>([]);
+  const [pricesLoading, setPricesLoading] = useState(true);
   const [priceError, setPriceError] = useState(false);
 
-  // Fetch prices for a set of common crops on mount
   useEffect(() => {
-    const crops = ['Wheat', 'Maize', 'Soybean', 'Rice', 'Tomato', 'Onion', 'Cotton', 'Chickpea'];
     let cancelled = false;
     const fetched: CommodityPrice[] = [];
 
     Promise.all(
-      crops.map((crop, idx) =>
-        apiClient
-          .get('/prices', { params: { commodity: crop, district, state } })
-          .then((res) => {
-            const d = res.data;
-            if (d && d.modal_price > 0) {
-              const base = mockPrices.find((m) => m.name.toLowerCase() === crop.toLowerCase());
+      COMMODITIES.map((crop, idx) =>
+        Promise.all([
+          priceService.get({ commodity: crop.name, district, state }),
+          priceService
+            .trends({ commodity: crop.name, district, state, days: 7 })
+            .catch(() => null),
+        ])
+          .then(([d, trend]) => {
+            if (d.available && d.modal_price !== null) {
               fetched.push({
                 id: idx + 1,
-                name: crop,
-                emoji: base?.emoji ?? '🌿',
+                name: crop.name,
+                emoji: crop.emoji,
                 price: Math.round(d.modal_price),
-                change: base?.change ?? 0,
-                changePercent: base?.changePercent ?? 0,
-                market: `${district} APMC`,
+                // The trend is a reference series, so it only labels the
+                // reference cards; a live quote must not show its movement.
+                changePercent: trend?.summary?.change_pct ?? 0,
+                trend,
+                market:
+                  d.market || `${district} ${t("market.apmc_suffix", "APMC")}`,
                 state,
-                category: base?.category ?? 'Others',
-                unit: d.unit ?? 'quintal',
-                updated: 'Just now',
+                category: crop.category,
+                // API returns "INR/quintal"; the row renders its own ₹ and "/unit".
+                unit: (d.unit ?? "quintal")
+                  .replace(/^INR\s*\/\s*/i, "")
+                  .toLowerCase(),
+                estimated: d.estimated,
+                date: d.date,
+                scope: d.scope ?? null,
               });
             }
           })
-          .catch(() => {})
-      )
+          .catch(() => {}),
+      ),
     ).then(() => {
-      if (!cancelled && fetched.length > 0) {
+      if (cancelled) return;
+      setPricesLoading(false);
+      if (fetched.length > 0) {
         setPrices(fetched);
-      } else if (!cancelled) {
+      } else {
         setPriceError(true);
       }
     });
 
-    return () => { cancelled = true; };
-  }, [district, state]);
+    return () => {
+      cancelled = true;
+    };
+  }, [district, state, t]);
 
   const filtered = useMemo(() => {
     let data = prices;
-    if (search) {
-      data = data.filter((d) => d.name.toLowerCase().includes(search.toLowerCase()));
+    const query = search.trim().toLowerCase();
+    if (query) {
+      // Match the English commodity name and the localised label, so a Hindi
+      // or Marathi farmer can search in their own script.
+      data = data.filter(
+        (d) =>
+          d.name.toLowerCase().includes(query) ||
+          t(`crops.${getCropKey(d.name)}`, d.name)
+            .toLowerCase()
+            .includes(query),
+      );
     }
-    if (category !== 'All') {
+    if (category !== "All") {
       data = data.filter((d) => d.category === category);
     }
     return [...data].sort((a, b) => {
-      if (sortBy === 'name') return a.name.localeCompare(b.name);
-      if (sortBy === 'price') return b.price - a.price;
-      if (sortBy === 'change') return Math.abs(b.changePercent) - Math.abs(a.changePercent);
+      if (sortBy === "name") return a.name.localeCompare(b.name);
+      if (sortBy === "price") return b.price - a.price;
+      if (sortBy === "change")
+        return Math.abs(b.changePercent) - Math.abs(a.changePercent);
       return 0;
     });
-  }, [search, category, sortBy, prices]);
+  }, [search, category, sortBy, prices, t]);
+
+  const liveCount = prices.filter((p) => !p.estimated).length;
+
+  const topMover = useMemo(() => {
+    if (prices.length === 0) return null;
+    return prices.reduce((best, p) =>
+      Math.abs(p.changePercent) > Math.abs(best.changePercent) ? p : best,
+    );
+  }, [prices]);
 
   const sortLabels: Record<SortKey, string> = {
-    name: t('market.sort.name'),
-    price: t('market.sort.price'),
-    change: t('market.sort.change'),
+    name: t("market.sort.name"),
+    price: t("market.sort.price"),
+    change: t("market.sort.change"),
   };
+
+  const today = new Date().toLocaleDateString(
+    LOCALES[i18n.language] || "en-IN",
+    {
+      day: "numeric",
+      month: "long",
+    },
+  );
 
   return (
     <PageWrapper>
-      {/* Header */}
-      <motion.div
-        initial={{ opacity: 0, y: -10 }}
-        animate={{ opacity: 1, y: 0 }}
-        className="mb-4"
-      >
-        <h1 className="font-poppins font-bold text-2xl text-text-primary">{t('market.title')}</h1>
-        <p className="text-text-secondary font-noto text-sm mt-0.5">
-          {t('market.subtitle', { district })}
-        </p>
-      </motion.div>
-
-      {priceError && (
-        <motion.div
-          initial={{ opacity: 0, y: -6 }}
-          animate={{ opacity: 1, y: 0 }}
-          className="mb-3 bg-amber-50 border border-amber-300 rounded-xl p-3 flex items-center gap-2 text-sm"
-        >
-          <span>📡</span>
-          <span className="font-noto text-amber-800">{t('market.using_cached')}</span>
-        </motion.div>
-      )}
-
-      {/* Search bar */}
-      <motion.div
-        initial={{ opacity: 0, y: 10 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ delay: 0.05 }}
-        className="relative mb-3"
-      >
-        <MagnifyingGlass
-          size={18}
-          className="absolute left-4 top-1/2 -translate-y-1/2 text-text-secondary"
-        />
-        <input
-          type="text"
-          placeholder={t('market.search_placeholder')}
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          className="input-field pl-10 pr-10"
-        />
-        {search && (
-          <button
-            onClick={() => setSearch('')}
-            className="absolute right-4 top-1/2 -translate-y-1/2 text-text-secondary hover:text-text-primary transition"
-          >
-            <X size={16} />
-          </button>
-        )}
-      </motion.div>
-
-      {/* Filter chips + sort */}
-      <motion.div
-        initial={{ opacity: 0, y: 10 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ delay: 0.1 }}
-        className="flex items-center gap-2 mb-4"
-      >
-        <div className="flex gap-2 overflow-x-auto scrollbar-hide flex-1">
-          {CATEGORIES.map((cat) => (
-            <button
-              key={cat}
-              onClick={() => setCategory(cat)}
-              className={`shrink-0 text-xs font-poppins font-semibold px-3 py-1.5 rounded-full transition-all duration-200 ${
-                category === cat
-                  ? 'bg-primary text-white shadow-sm'
-                  : 'bg-surface-variant text-text-secondary hover:text-primary hover:bg-surface-variant/80'
-              }`}
-            >
-              {t(`market.categories.${cat}` as any)}
-            </button>
-          ))}
-        </div>
-
-        {/* Sort dropdown */}
-        <div className="relative shrink-0">
-          <button
-            onClick={() => setShowSort(!showSort)}
-            className="flex items-center gap-1 text-xs font-poppins font-semibold text-primary bg-surface-variant px-3 py-1.5 rounded-full hover:bg-surface-variant/80 transition"
-          >
-            {sortLabels[sortBy]}
-            <motion.div animate={{ rotate: showSort ? 180 : 0 }} transition={{ duration: 0.2 }}>
-              <CaretDown size={12} weight="bold" />
-            </motion.div>
-          </button>
-          <AnimatePresence>
-            {showSort && (
-              <motion.div
-                initial={{ opacity: 0, scale: 0.95, y: -4 }}
-                animate={{ opacity: 1, scale: 1, y: 0 }}
-                exit={{ opacity: 0, scale: 0.95, y: -4 }}
-                className="absolute right-0 top-full mt-1 bg-white rounded-md shadow-card-hover z-10 overflow-hidden"
-              >
-                {(Object.keys(sortLabels) as SortKey[]).map((key) => (
-                  <button
-                    key={key}
-                    onClick={() => { setSortBy(key); setShowSort(false); }}
-                    className={`block w-full text-left px-4 py-2.5 text-xs font-poppins font-semibold whitespace-nowrap hover:bg-surface-variant transition-colors ${
-                      sortBy === key ? 'text-primary' : 'text-text-primary'
-                    }`}
-                  >
-                    {sortLabels[key]}
-                  </button>
-                ))}
-              </motion.div>
-            )}
-          </AnimatePresence>
-        </div>
-      </motion.div>
-
-      {/* Commodity list */}
-      <motion.div
-        initial={{ opacity: 0 }}
-        animate={{ opacity: 1 }}
-        transition={{ delay: 0.15 }}
-        className="flex flex-col gap-3"
-      >
-        <AnimatePresence mode="popLayout">
-          {filtered.length === 0 ? (
-            <motion.div
-              key="empty"
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              className="card p-8 text-center"
-            >
-              <p className="text-4xl mb-3">🔍</p>
-              <p className="font-poppins font-semibold text-text-primary">{t('market.no_results')}</p>
-              <p className="text-text-secondary font-noto text-sm mt-1">
-                {t('market.try_different')}
-              </p>
-            </motion.div>
-          ) : (
-            filtered.map((item, i) => (
-              <motion.div
-                key={item.id}
-                initial={{ opacity: 0, y: 16 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, scale: 0.95 }}
-                transition={{ delay: i * 0.05 }}
-              >
-                <CommodityCard
-                  item={item}
-                  isExpanded={expandedId === item.id}
-                  onToggle={() => setExpandedId(expandedId === item.id ? null : item.id)}
+      <div className="page-frame">
+        {/* ── Masthead ────────────────────────────────────────────────── */}
+        <motion.div initial={false} animate={{ opacity: 1, y: 0 }}>
+          <PageHeader
+            title={t("market.title")}
+            meta={
+              <>
+                <span className="inline-flex items-center gap-1">
+                  <MapPin size={14} weight="fill" aria-hidden="true" />
+                  {district}, {state}
+                </span>
+                <span aria-hidden="true" className="text-ink-mute/50">
+                  ·
+                </span>
+                <span>{today}</span>
+              </>
+            }
+            aside={
+              <span className="inline-flex items-center gap-1.5 rounded-sm bg-primary/10 border border-primary/25 px-2.5 py-1.5 text-xs font-poppins font-bold text-primary">
+                <span
+                  className="w-2 h-2 rounded-full bg-primary"
+                  aria-hidden="true"
                 />
-              </motion.div>
-            ))
-          )}
-        </AnimatePresence>
-      </motion.div>
+                {liveCount > 0
+                  ? t("market.live_count", {
+                      count: liveCount,
+                      defaultValue: "{{count}} live",
+                    })
+                  : t("market.reference_badge", "Reference")}
+              </span>
+            }
+          />
+        </motion.div>
 
-      {/* Last updated note */}
-      <p className="text-center text-text-secondary font-noto text-xs mt-5">
-        {t('market.data_source', { state })}
-      </p>
+        {/* ── The day's biggest move — a printed price board ───────────── */}
+        {topMover && (
+          <motion.section
+            initial={false}
+            animate={{ opacity: 1 }}
+            aria-label={t("market.top_mover", "Top mover")}
+            className="relative mb-5 rounded-md bg-ink text-surface overflow-hidden"
+          >
+            <div
+              aria-hidden="true"
+              className="absolute inset-y-0 left-0 w-1.5"
+              style={{
+                background: topMover.changePercent >= 0 ? "#E9A11B" : "#E06A4A",
+              }}
+            />
+            <div className="pl-6 pr-5 py-5 sm:py-6 grid grid-cols-[1fr_auto] items-end gap-4">
+              <div className="min-w-0">
+                <p className="font-noto text-[11px] tracking-wide text-surface/55">
+                  {t("market.top_mover", "Top mover")}
+                </p>
+                <p className="mt-1 font-poppins font-extrabold text-[1.6rem] sm:text-[2rem] leading-none text-surface truncate">
+                  <span aria-hidden="true" className="mr-1.5">
+                    {topMover.emoji}
+                  </span>
+                  {t(`crops.${getCropKey(topMover.name)}`, topMover.name)}
+                </p>
+                <p className="mt-2 font-noto text-xs sm:text-sm text-surface/60 truncate">
+                  {topMover.market.replace(
+                    /\s*APMC/g,
+                    ` ${t("market.apmc_suffix", "APMC")}`,
+                  )}
+                </p>
+              </div>
+              <div className="text-right">
+                <p className="figure text-[2.1rem] sm:text-[2.75rem] leading-none text-surface">
+                  ₹{topMover.price.toLocaleString("en-IN")}
+                </p>
+                <p className="mt-1 font-noto text-[11px] text-surface/55">
+                  {t("market.per_unit", {
+                    unit: t(`market.unit.${topMover.unit}`, topMover.unit),
+                    defaultValue: "per {{unit}}",
+                  })}
+                </p>
+                <p
+                  className="mt-2 inline-flex items-center gap-1 font-poppins font-bold text-sm"
+                  style={{
+                    color: topMover.changePercent >= 0 ? "#F0C05A" : "#F0A08C",
+                  }}
+                >
+                  {topMover.changePercent >= 0 ? "▲" : "▼"}{" "}
+                  {Math.abs(topMover.changePercent).toFixed(1)}%
+                </p>
+              </div>
+            </div>
+          </motion.section>
+        )}
+
+        {priceError && (
+          <motion.div
+            initial={false}
+            animate={{ opacity: 1 }}
+            className="mb-4 border border-accent-dark/40 bg-accent/10 rounded-md px-3 py-2.5 flex items-start gap-2"
+          >
+            <span aria-hidden="true">📡</span>
+            <span className="font-noto text-xs text-soil">
+              {t("market.using_cached")}
+            </span>
+          </motion.div>
+        )}
+
+        {/* ── Search ──────────────────────────────────────────────────── */}
+        <motion.div
+          initial={false}
+          animate={{ opacity: 1 }}
+          className="relative mb-3"
+        >
+          <MagnifyingGlass
+            size={18}
+            weight="bold"
+            aria-hidden="true"
+            className="absolute left-4 top-1/2 -translate-y-1/2 text-ink-mute"
+          />
+          <input
+            type="text"
+            placeholder={t("market.search_placeholder")}
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            aria-label={t("market.search_placeholder")}
+            className="input-field pl-11 pr-11"
+          />
+          {search && (
+            <button
+              type="button"
+              onClick={() => setSearch("")}
+              aria-label={t("market.clear_search", "Clear search")}
+              className="absolute right-3 top-1/2 -translate-y-1/2 w-8 h-8 flex items-center justify-center rounded-sm text-ink-mute hover:text-ink hover:bg-surface-variant transition-colors"
+            >
+              <X size={16} weight="bold" />
+            </button>
+          )}
+        </motion.div>
+
+        {/* ── Categories + sort ───────────────────────────────────────── */}
+        <motion.div
+          initial={false}
+          animate={{ opacity: 1 }}
+          className="flex items-center gap-2 mb-4"
+        >
+          <div className="flex gap-1.5 overflow-x-auto scrollbar-hide flex-1 min-w-0 -mx-1 px-1">
+            {CATEGORIES.map((cat) => {
+              const active = category === cat;
+              return (
+                <button
+                  key={cat}
+                  type="button"
+                  onClick={() => setCategory(cat)}
+                  aria-pressed={active}
+                  className={`shrink-0 rounded-sm border px-3 py-2 text-sm font-poppins font-bold transition-colors duration-150 min-h-[44px] ${
+                    active
+                      ? "bg-ink text-surface border-ink"
+                      : "bg-transparent text-ink-soft border-farm-divider hover:border-ink/40 hover:bg-surface"
+                  }`}
+                >
+                  {t(`market.categories.${cat}` as any)}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="relative shrink-0">
+            <button
+              type="button"
+              onClick={() => setShowSort(!showSort)}
+              aria-expanded={showSort}
+              className="flex items-center gap-1 rounded-sm border border-farm-divider bg-surface px-3 py-2 text-sm font-poppins font-bold text-ink-soft hover:border-ink/40 transition-colors min-h-[44px]"
+            >
+              {sortLabels[sortBy]}
+              <motion.span
+                animate={{ rotate: showSort ? 180 : 0 }}
+                transition={{ duration: 0.2 }}
+              >
+                <CaretDown size={12} weight="bold" aria-hidden="true" />
+              </motion.span>
+            </button>
+            <AnimatePresence>
+              {showSort && (
+                <motion.div
+                  initial={false}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -4 }}
+                  className="absolute right-0 top-full mt-1 bg-surface rounded-md border border-ink/25 shadow-card-hover z-20 overflow-hidden min-w-[132px]"
+                >
+                  {(Object.keys(sortLabels) as SortKey[]).map((key) => (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => {
+                        setSortBy(key);
+                        setShowSort(false);
+                      }}
+                      className={`block w-full text-left px-4 py-2.5 text-xs font-poppins font-semibold whitespace-nowrap hover:bg-surface-variant transition-colors ${
+                        sortBy === key ? "text-primary" : "text-ink"
+                      }`}
+                    >
+                      {sortLabels[key]}
+                    </button>
+                  ))}
+                </motion.div>
+              )}
+            </AnimatePresence>
+          </div>
+        </motion.div>
+
+        {/* ── Ledger ──────────────────────────────────────────────────── */}
+        <motion.div initial={false} animate={{ opacity: 1 }} className="panel">
+          {pricesLoading && prices.length === 0 ? (
+            <div
+              className="p-4 flex flex-col gap-3"
+              role="status"
+              aria-busy="true"
+              aria-label={t("market.loading_prices", "Loading market prices")}
+            >
+              {[0, 1, 2, 3].map((i) => (
+                <LoadingCard key={i} height="h-16" />
+              ))}
+            </div>
+          ) : (
+            <AnimatePresence mode="popLayout">
+              {filtered.length === 0 ? (
+                <motion.div
+                  key="empty"
+                  initial={false}
+                  animate={{ opacity: 1 }}
+                  className="px-6 py-12 text-center"
+                >
+                  <p className="font-poppins font-bold text-ink">
+                    {t("market.no_results")}
+                  </p>
+                  <p className="text-ink-mute font-noto text-sm mt-1">
+                    {t("market.try_different")}
+                  </p>
+                </motion.div>
+              ) : (
+                <ul className="px-4 sm:px-5">
+                  {filtered.map((item) => (
+                    <CommodityRow
+                      key={item.id}
+                      item={item}
+                      isExpanded={expandedId === item.id}
+                      onToggle={() =>
+                        setExpandedId(expandedId === item.id ? null : item.id)
+                      }
+                    />
+                  ))}
+                </ul>
+              )}
+            </AnimatePresence>
+          )}
+        </motion.div>
+
+        {/* ── Source note ─────────────────────────────────────────────── */}
+        <p className="mt-4 border-t border-farm-divider pt-3 font-noto text-[11px] leading-snug text-ink-mute">
+          {liveCount > 0
+            ? t("market.data_source_note_live", {
+                count: liveCount,
+                total: prices.length,
+                defaultValue:
+                  "Live Agmarknet quotes for {{count}} of {{total}} commodities; the 7-day chart is a reference series, not observed history.",
+              })
+            : t("market.data_source_note", {
+                defaultValue:
+                  "Reference estimates unless a live APMC feed is configured. Not a live mandi quote.",
+              })}
+        </p>
+      </div>
     </PageWrapper>
   );
 }

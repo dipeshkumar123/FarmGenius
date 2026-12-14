@@ -31,6 +31,9 @@ class CropRecommendationModel:
         """
         self.model = None
         self.scaler = None
+        self.feature_defaults: dict = {}
+        self.metrics: dict = {}
+        self.version = None
         self.feature_columns = [
             'N', 'P', 'K', 'ph', 'EC', 'S', 'Cu', 'Fe', 'Mn', 'Zn', 'B'
         ]
@@ -166,20 +169,16 @@ class CropRecommendationModel:
             dict: Dictionary with predictions
         """
         try:
-            if not self.model:
-                # If model is not trained, return default recommendations
-                default_recommendations = [
-                    {"crop": "wheat", "confidence": 0.8},
-                    {"crop": "rice", "confidence": 0.7},
-                    {"crop": "maize", "confidence": 0.6},
-                    {"crop": "cotton", "confidence": 0.5},
-                    {"crop": "sugarcane", "confidence": 0.4}
-                ]
+            if not self.model or not self.scaler:
+                # Never invent recommendations: report unavailability instead.
                 return {
+                    "status": "error",
                     "input_params": soil_params,
-                    "top_recommendations": default_recommendations,
-                    "all_recommendations": default_recommendations,
-                    "is_default": True
+                    "top_recommendations": [],
+                    "recommendations": [],
+                    "all_recommendations": [],
+                    "is_default": False,
+                    "message": "Crop model is not available.",
                 }
             
             # Create a dataframe from the input parameters
@@ -187,12 +186,16 @@ class CropRecommendationModel:
             
             # Fill in provided values
             for col in self.feature_columns:
-                input_data[col] = soil_params.get(col, 0)  # Default to 0 if not provided
+                value = soil_params.get(col)
+                if value is None or value == "":
+                    # Impute with the training median (an invented 0 is out of distribution).
+                    value = self.feature_defaults.get(col, 0)
+                input_data[col] = float(value)
             
-            input_df = pd.DataFrame([input_data])
-            
-            # Scale the input data
-            input_scaled = self.scaler.transform(input_df)
+            input_df = pd.DataFrame([input_data], columns=self.feature_columns)
+
+            # Exactly ONE scaling step: the artifact's scaler was fit on RAW rows.
+            input_scaled = self.scaler.transform(input_df.to_numpy(dtype=float))
             
             # Get class probabilities
             probabilities = self.model.predict_proba(input_scaled)[0]
@@ -213,8 +216,10 @@ class CropRecommendationModel:
             ]
             
             return {
+                "status": "ok",
                 "input_params": soil_params,
                 "top_recommendations": top_recommendations,
+                "recommendations": top_recommendations,
                 "all_recommendations": [
                     {"crop": crop, "confidence": float(conf)}
                     for crop, conf in recommendations
@@ -223,23 +228,19 @@ class CropRecommendationModel:
             }
         except Exception as e:
             logger.error(f"Error making crop prediction: {str(e)}")
-            # Return default recommendations on error
-            default_recommendations = [
-                {"crop": "wheat", "confidence": 0.8},
-                {"crop": "rice", "confidence": 0.7},
-                {"crop": "maize", "confidence": 0.6},
-                {"crop": "cotton", "confidence": 0.5},
-                {"crop": "sugarcane", "confidence": 0.4}
-            ]
             return {
+                "status": "error",
                 "input_params": soil_params,
-                "top_recommendations": default_recommendations,
-                "all_recommendations": default_recommendations,
-                "is_default": True,
-                "error": str(e)
+                "top_recommendations": [],
+                "recommendations": [],
+                "all_recommendations": [],
+                "is_default": False,
+                "message": "The crop model could not score this input.",
+                "error": str(e),
             }
     
     def save(self, filepath):
+        """Persist the artifact (see scripts/train_crop_model.py for training)."""
         """
         Save the model to a file.
         
@@ -262,7 +263,33 @@ class CropRecommendationModel:
         
         self.model = data['model']
         self.scaler = data['scaler']
-        logger.info(f"Model loaded from {filepath}")
+        for key in ('feature_names', 'feature_defaults', 'metrics', 'version'):
+            if key in data:
+                setattr(self, key, data[key])
+        if data.get('feature_names'):
+            self.feature_columns = list(data['feature_names'])
+        logger.info(f"Model loaded from {filepath} (version {self.version})")
+
+    def info(self) -> dict:
+        """Honest model metadata for API responses; accuracy only from the artifact."""
+        metrics = self.metrics or {}
+        accuracy = float(metrics.get("accuracy") or 0.0)
+        if metrics.get("evaluated_on"):
+            notes = str(metrics["evaluated_on"])
+        elif accuracy:
+            top3 = metrics.get("top3_accuracy")
+            notes = f"Held-out evaluation: top-1 {accuracy:.1%}"
+            if top3:
+                notes += f", top-3 {float(top3):.1%}"
+            notes += f" on {metrics.get('n_eval', 'unknown')} samples."
+        else:
+            notes = "Accuracy has not been independently validated for this artifact."
+        return {
+            "name": "RandomForest crop recommender",
+            "version": str(self.version or "1.0"),
+            "accuracy": accuracy,
+            "notes": notes,
+        }
 
 def get_crop_description(crop_name):
     """

@@ -39,7 +39,7 @@ export function LoadingCard({
       initial={{ opacity: 0 }}
       animate={{ opacity: 1 }}
       transition={{ duration: 0.3 }}
-      className={`bg-white rounded-md overflow-hidden shadow-card ${height} ${className}`}
+      className={`bg-surface rounded-md overflow-hidden shadow-card ${height} ${className}`}
       aria-busy="true"
       aria-label={t('components.loading_card.loading_content', 'Loading content')}
       role="status"

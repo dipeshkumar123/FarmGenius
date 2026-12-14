@@ -1,0 +1,19 @@
+{
+  "name": "MobileNetV2 (ImageNet) + trained head (ONNX)",
+  "version": "2.0",
+  "accuracy": 0.8432,
+  "top3_accuracy": 0.9795,
+  "evaluated_on": "dataset/disease_images_split/val, 20 images per class, 440 images",
+  "evaluated_at": "2026-12-10",
+  "input": "float32 NHWC 224x224x3 pixels in 0..255; ImageNet normalisation is inside the graph",
+  "conditions": 22,
+  "crops": ["Cashew", "Cassava", "Maize", "Tomato"],
+  "abstention": {
+    "min_confidence": 0.55,
+    "min_margin": 0.25,
+    "max_entropy": 2.3,
+    "answered_share": 0.833,
+    "answered_accuracy": 0.931
+  },
+  "disclaimer": "Measured on 440 validation images of cashew, cassava, maize and tomato only. Other crops are not supported. Treat the result as a guide and confirm with a local agricultural extension officer."
+}

@@ -15,7 +15,7 @@ load_dotenv()
 
 from src.db.connection import Base, DATABASE_URL
 # Import all models so metadata picks them up
-from src.db.models import User, ChatHistory, QueryLog  # noqa: F401
+from src.db.models import Alert, ChatHistory, OtpCode, QueryLog, User  # noqa: F401
 
 config = context.config
 

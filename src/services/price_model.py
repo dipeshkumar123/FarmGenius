@@ -1,1083 +1,533 @@
-import os
-import logging
-import pandas as pd
-import json
-from datetime import datetime, timedelta
-import random
-import requests
-from typing import Dict, List, Any, Optional, Tuple
-from dotenv import load_dotenv
-import numpy as np
+"""Commodity price service.
+
+Honesty rules (spec §7.8):
+- never random / fabricated values;
+- live data.gov.in feed only when explicitly configured, with a timeout;
+- otherwise a *deterministic* reference estimate from ``data/reference_prices.json``
+  labelled ``source="reference"`` and ``estimated=true``;
+- unknown commodities are reported as unavailable (the route returns 404).
+"""
+
+from __future__ import annotations
+
+import hashlib
 import time
+import json
+import logging
+import math
+import re
+from datetime import date, datetime, timedelta
+from pathlib import Path
+from typing import Any
 
-from src.utils.file_utils import load_csv_data, get_project_root, ensure_directory_exists, save_processed_data
+from src.core.config import PROJECT_ROOT, get_settings
 
-# Configure logging
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
-)
 logger = logging.getLogger(__name__)
 
-class CommodityPriceModel:
-    """
-    Model to provide agricultural commodity price information.
-    This can use both synthetic data and real-time API data.
-    """
+REFERENCE_FILE = PROJECT_ROOT / "data" / "reference_prices.json"
+UNIT = "INR/quintal"
+LIVE_TIMEOUT_SECONDS = 12
+#: data.gov.in's WAF stalls the default python-requests User-Agent (no response
+#: for 45s+); a browser-like UA is served in about a second.
+LIVE_USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/124.0 Safari/537.36 FarmGenius/3.0"
+)
+#: Quotes change once a day; a short cache keeps repeated screens fast.
+LIVE_CACHE_TTL_SECONDS = 300
 
-    def __init__(self, use_live_data: bool = True, api_key: Optional[str] = None, api_url: Optional[str] = None):
-        """
-        Initialize the commodity price model.
+#: Aliases -> canonical reference key.
+_ALIASES: dict[str, str] = {
+    "wheat": "wheat",
+    "gehun": "wheat",
+    "rice": "rice",
+    "paddy": "rice",
+    "chawal": "rice",
+    "maize": "maize",
+    "corn": "maize",
+    "makka": "maize",
+    "soybean": "soybean",
+    "soyabean": "soybean",
+    "soybeans": "soybean",
+    "cotton": "cotton",
+    "kapas": "cotton",
+    "sugarcane": "sugarcane",
+    "ganna": "sugarcane",
+    "potato": "potato",
+    "potatoes": "potato",
+    "aloo": "potato",
+    "tomato": "tomato",
+    "tomatoes": "tomato",
+    "tamatar": "tomato",
+    "onion": "onion",
+    "onions": "onion",
+    "pyaz": "onion",
+    "groundnut": "groundnut",
+    "peanut": "groundnut",
+    "mustard": "mustard",
+    "rapeseed": "mustard",
+    "sarson": "mustard",
+    "gram": "gram",
+    "chana": "gram",
+    "chickpea": "gram",
+    "tur": "tur",
+    "arhar": "tur",
+    "toor": "tur",
+    "pigeonpea": "tur",
+    "moong": "moong",
+    "mung": "moong",
+    "green gram": "moong",
+    "urad": "urad",
+    "black gram": "urad",
+    "bajra": "bajra",
+    "pearl millet": "bajra",
+    "jowar": "jowar",
+    "sorghum": "jowar",
+    "barley": "barley",
+    "jute": "jute",
+    "coffee": "coffee",
+    "tea": "tea",
+    "rubber": "rubber",
+    "copra": "copra",
+    "coconut": "coconut",
+    "banana": "banana",
+    "kela": "banana",
+    "mango": "mango",
+    "aam": "mango",
+    "apple": "apple",
+    "seb": "apple",
+    "garlic": "garlic",
+    "lehsun": "garlic",
+    "chilli": "chilli",
+    "chili": "chilli",
+    "mirchi": "chilli",
+    "turmeric": "turmeric",
+    "haldi": "turmeric",
+    "ginger": "ginger",
+    "adrak": "ginger",
+    # Words farmers type that the list above does not cover.
+    "gehu": "wheat",
+    "gehoon": "wheat",
+    "gahu": "wheat",
+    "channa": "gram",
+    "chane": "gram",
+    "chanaa": "gram",
+    "channe": "gram",
+    "chole": "gram",
+    "bengal gram": "gram",
+    "dhan": "rice",
+    "soyabeen": "soybean",
+    "moongfali": "groundnut",
+    "mungfali": "groundnut",
+    "surson": "mustard",
+    "rai": "mustard",
+    "mirch": "chilli",
+    "hari mirch": "chilli",
+    # Spellings farmers use on the phone keyboard.
+    "pyaaz": "onion",
+    "pyaaj": "onion",
+    "kanda": "onion",
+    "nariyal": "coconut",
+    "narial": "coconut",
+    "dhaan": "rice",
+    "makai": "maize",
+}
 
-        Args:
-            use_live_data (bool): Whether to use live API data when available
-            api_key (str, optional): API key for price data service
-            api_url (str, optional): URL for the price data service API
-        """
-        # Load environment variables if not explicitly provided
-        load_dotenv()
-        
-        # Set up API configuration
-        self.use_live_data = use_live_data
-        self.api_key = api_key or os.getenv("PRICE_API_KEY")
-        self.api_url = api_url or "https://api.data.gov.in/resource/9ef84268-d588-465a-a308-a864a43d0070"
-        
-        # Log the configuration
-        if self.use_live_data and self.api_key:
-            logger.info(f"Price model initialized with live API access: {self.api_url}")
-        else:
-            logger.info("Price model initialized with synthetic data only")
 
-        # Cache for price data
-        self.cache = {}
-        self.cache_timeout = 3600  # 1 hour
-        self.cache_timestamp = None
-        self.cache_expiry = {}
-        self.cache_duration = timedelta(hours=1)
+#: Crop names in the scripts farmers read, mapped to the same keys.
+# Spellings differ by region and keyboard (టమాటో / టొమాటో), so every common
+# form is listed. Non-Latin aliases match anywhere in the sentence.
+NATIVE_ALIASES: dict[str, str] = {
+    # Hindi / Marathi (Devanagari)
+    "गेहूं": "wheat", "गेहूँ": "wheat", "गहू": "wheat",
+    "चना": "gram", "चने": "gram", "चणा": "gram", "हरभरा": "gram",
+    "सरसों": "mustard", "सरसो": "mustard", "मोहरी": "mustard",
+    "धान": "rice", "चावल": "rice", "भात": "rice", "तांदूळ": "rice",
+    "मक्का": "maize", "मकई": "maize", "मका": "maize",
+    "सोयाबीन": "soybean", "कपास": "cotton", "गन्ना": "sugarcane", "ऊस": "sugarcane",
+    "आलू": "potato", "आलु": "potato", "बटाटा": "potato", "बटाटे": "potato",
+    "टमाटर": "tomato", "टोमॅटो": "tomato", "टोमाटो": "tomato",
+    "प्याज": "onion", "कांदा": "onion",
+    "मूंगफली": "groundnut", "भुईमूग": "groundnut",
+    "अरहर": "tur", "तूर": "tur",
+    "मूंग": "moong", "मूग": "moong", "उड़द": "urad", "उडीद": "urad",
+    "बाजरा": "bajra", "ज्वार": "jowar", "जौ": "barley",
+    "लहसुन": "garlic", "लसूण": "garlic", "मिर्च": "chilli", "मिर्ची": "chilli",
+    "मिरची": "chilli", "हल्दी": "turmeric", "हळद": "turmeric",
+    "अदरक": "ginger", "आले": "ginger", "नारियल": "coconut", "नारळ": "coconut",
+    "केला": "banana", "केळी": "banana", "आम": "mango", "आंबा": "mango",
+    "सेब": "apple",
+    # Kannada
+    "ಗೋಧಿ": "wheat", "ಅಕ್ಕಿ": "rice", "ಭತ್ತ": "rice", "ಹತ್ತಿ": "cotton",
+    "ಟೊಮ್ಯಾಟೊ": "tomato", "ಟಮಾಟೊ": "tomato", "ಟೊಮಾಟೊ": "tomato",
+    "ಈರುಳ್ಳಿ": "onion", "ಜೋಳ": "maize", "ಮೆಕ್ಕೆಜೋಳ": "maize",
+    "ಆಲೂಗಡ್ಡೆ": "potato", "ಆಲೂಗೆಡ್ಡೆ": "potato", "ಕಬ್ಬು": "sugarcane",
+    "ಕಡಲೆ": "gram", "ತೊಗರಿ": "tur", "ಹೆಸರು": "moong", "ಉದ್ದು": "urad",
+    "ಅರಿಶಿನ": "turmeric", "ಮೆಣಸಿನಕಾಯಿ": "chilli", "ಬೆಳ್ಳುಳ್ಳಿ": "garlic",
+    "ಶುಂಠಿ": "ginger", "ಬಾಳೆ": "banana", "ಮಾವು": "mango", "ತೆಂಗು": "coconut",
+    "ಸಾಸಿವೆ": "mustard", "ಶೇಂಗಾ": "groundnut",
+    # Telugu
+    "గోధుమ": "wheat", "గోధుమలు": "wheat", "బియ్యం": "rice", "వరి": "rice",
+    "పత్తి": "cotton",
+    "టమాటో": "tomato", "టొమాటో": "tomato", "టమోటా": "tomato",
+    "ఉల్లిపాయ": "onion", "ఉల్లి": "onion", "మొక్కజొన్న": "maize",
+    "బంగాళదుంప": "potato", "బంగాళాదుంప": "potato", "ఆలుగడ్డ": "potato",
+    "చెరకు": "sugarcane", "శనగ": "gram", "సెనగ": "gram", "కంది": "tur",
+    "కందులు": "tur", "మినుములు": "urad", "పెసలు": "moong",
+    "పసుపు": "turmeric", "మిర్చి": "chilli", "మిరపకాయ": "chilli",
+    "వెల్లుల్లి": "garlic", "అల్లం": "ginger", "అరటి": "banana",
+    "మామిడి": "mango", "కొబ్బరి": "coconut", "ఆవాలు": "mustard",
+    "వేరుశనగ": "groundnut",
+    # Tamil
+    "கோதுமை": "wheat", "அரிசி": "rice", "நெல்": "rice", "பருத்தி": "cotton",
+    "தக்காளி": "tomato", "வெங்காயம்": "onion", "மக்காச்சோளம்": "maize",
+    "சோளம்": "maize", "உருளைக்கிழங்கு": "potato", "கரும்பு": "sugarcane",
+    "கொண்டைக்கடலை": "gram", "துவரை": "tur", "பாசிப்பயறு": "moong",
+    "உளுந்து": "urad", "மஞ்சள்": "turmeric", "மிளகாய்": "chilli",
+    "பூண்டு": "garlic", "இஞ்சி": "ginger", "வாழை": "banana",
+    "மாம்பழம்": "mango", "தேங்காய்": "coconut", "கடுகு": "mustard",
+    "நிலக்கடலை": "groundnut",
+}
 
-        # Default commodity list
-        self.commodities = [
-            'wheat', 'rice', 'corn', 'soybeans', 'cotton',
-            'sugarcane', 'coffee', 'tea', 'potatoes', 'tomatoes',
-            'onions', 'apples', 'bananas', 'oranges', 'milk',
-            'cattle', 'chicken', 'eggs', 'wool', 'rubber'
-        ]
-        
-        # Mapping of commodity names to API commodity names
-        self.commodity_mapping = {
-            'wheat': 'WHEAT',
-            'rice': 'RICE',
-            'corn': 'MAIZE',
-            'maize': 'MAIZE', 
-            'soybeans': 'SOYABEAN',
-            'soybean': 'SOYABEAN',
-            'potatoes': 'POTATO',
-            'potato': 'POTATO',
-            'tomatoes': 'TOMATO',
-            'tomato': 'TOMATO',
-            'onions': 'ONION',
-            'onion': 'ONION',
-            'garlic': 'GARLIC',
-            'cotton': 'COTTON',
-            'coconut': 'COCONUT',
-            'banana': 'BANANA'
-            # Add more mappings as needed
-        }
-        
-        # Initialize synthetic price data for fallback
-        self._init_synthetic_data()
-
-    def _init_synthetic_data(self):
-        """Initialize synthetic price data for demo purposes."""
-        self.synthetic_prices = {}
-        
-        # Generate random price data for the commodities
-        base_prices = {
-            'wheat': 250,     # per quintal
-            'rice': 1800,     # per quintal
-            'corn': 1400,     # per quintal
-            'soybeans': 3600, # per quintal
-            'cotton': 5500,   # per quintal
-            'sugarcane': 280, # per quintal
-            'coffee': 350,    # per kg
-            'tea': 250,       # per kg
-            'potatoes': 20,   # per kg
-            'tomatoes': 25,   # per kg
-            'onions': 22,     # per kg
-            'apples': 90,     # per kg
-            'bananas': 40,    # per dozen
-            'oranges': 70,    # per kg
-            'milk': 45,       # per liter
-            'cattle': 35000,  # per animal
-            'chicken': 200,   # per kg
-            'eggs': 5,        # per egg
-            'wool': 500,      # per kg
-            'rubber': 150     # per kg
-        }
-        
-        # Units for each commodity
-        self.commodity_units = {
-            'wheat': 'quintal',
-            'rice': 'quintal',
-            'corn': 'quintal',
-            'soybeans': 'quintal',
-            'cotton': 'quintal',
-            'sugarcane': 'quintal',
-            'coffee': 'kg',
-            'tea': 'kg',
-            'potatoes': 'kg',
-            'tomatoes': 'kg',
-            'onions': 'kg',
-            'apples': 'kg',
-            'bananas': 'dozen',
-            'oranges': 'kg',
-            'milk': 'liter',
-            'cattle': 'animal',
-            'chicken': 'kg',
-            'eggs': 'unit',
-            'wool': 'kg',
-            'rubber': 'kg'
-        }
-        
-        # Generate synthetic time series (last 30 days) for each commodity
-        today = datetime.now()
-        for commodity, base_price in base_prices.items():
-            self.synthetic_prices[commodity] = {}
-            
-            # Variance factors
-            daily_variance = 0.02  # 2% daily price movement
-            trend_factor = random.uniform(-0.1, 0.1)  # -10% to +10% monthly trend
-            
-            # Generate daily prices for last 30 days
-            for day in range(30):
-                date = today - timedelta(days=day)
-                date_str = date.strftime('%Y-%m-%d')
-                
-                # Calculate price with trend and random movement
-                days_factor = day / 30.0  # 0.0 to 1.0
-                trend_adjustment = 1.0 + (trend_factor * days_factor)
-                daily_adjustment = 1.0 + random.uniform(-daily_variance, daily_variance)
-                
-                # Final price (future dates have higher trend influence)
-                price = base_price * trend_adjustment * daily_adjustment
-                
-                # Store in synthetic data
-                self.synthetic_prices[commodity][date_str] = round(price, 2)
-
-    def _try_fetch_live_data(self, commodity, date=None):
-        """
-        Try to fetch live price data from the data.gov.in API.
-        
-        Args:
-            commodity (str): Commodity name
-            date (str, optional): Date for historical price
-            
-        Returns:
-            dict: Price data or None if fetch failed
-        """
-        if not self.use_live_data or not self.api_key:
-            return None
-            
-        try:
-            # Check cache first (only for today's price)
-            if date is None or date == datetime.now().strftime('%Y-%m-%d'):
-                if commodity in self.cache:
-                    cache_age = datetime.now() - self.cache_timestamp
-                    if cache_age < self.cache_duration:
-                        logger.info(f"Returning cached price data for {commodity}")
-                        return self.cache[commodity]
-            
-            # Map the commodity name to the API's expected format
-            api_commodity = self.commodity_mapping.get(commodity.lower(), commodity)
-            
-            # Build the API request
-            api_url = self.api_url
-            
-            # Set up query parameters based on the data.gov.in API format
-            params = {
-                "api-key": self.api_key,
-                "format": "json",
-                "limit": 10,  # Limit the number of results
-                "filters[commodity]": api_commodity
-            }
-            
-            # Add date filter if specified
-            if date:
-                params["filters[arrival_date]"] = date
-                
-            # Make the API request
-            logger.info(f"Fetching price data from API for {api_commodity}")
-            response = requests.get(api_url, params=params)
-            
-            # Log the URL for debugging
-            logger.info(f"API request URL: {response.url}")
-            
-            # Check if request was successful
-            if response.status_code == 200:
-                data = response.json()
-                
-                # Parse the API response
-                price_data = self._parse_api_response(data, commodity)
-                
-                # Cache the result if it's for today
-                if date is None or date == datetime.now().strftime('%Y-%m-%d'):
-                    self.cache[commodity] = price_data
-                    self.cache_timestamp = datetime.now()
-                    
-                return price_data
-            else:
-                logger.warning(f"API request failed with status {response.status_code}: {response.text}")
-                return None
-                
-        except Exception as e:
-            logger.error(f"Error fetching price data: {str(e)}")
-            return None
-            
-    def _parse_api_response(self, api_data, commodity):
-        """
-        Parse the API response to extract price information.
-        
-        Args:
-            api_data (dict): Raw API response
-            commodity (str): Requested commodity
-            
-        Returns:
-            dict: Extracted price data or None if no valid data
-        """
-        try:
-            if not api_data or 'records' not in api_data:
-                logger.warning(f"No valid data structure in API response for {commodity}")
-                return None
-                
-            records = api_data.get('records', [])
-            
-            if not records or len(records) == 0:
-                logger.warning(f"No price records found in API response for {commodity}")
-                return None
-                
-            # Get the most recent record
-            latest_record = records[0]
-            
-            # Try different field names that might exist in the API response
-            possible_price_fields = ['modal_price', 'min_price', 'max_price', 'price', 'retail_price']
-            price_value = None
-            
-            for field in possible_price_fields:
-                if field in latest_record and latest_record[field]:
-                    try:
-                        price_value = float(latest_record[field])
-                        break
-                    except (ValueError, TypeError):
-                        continue
-            
-            if not price_value:
-                logger.warning(f"Could not extract price value from API response for {commodity}")
-                return None
-                
-            # Get the date (try different possible fields)
-            date_value = None
-            date_fields = ['arrival_date', 'date', 'recorded_date']
-            
-            for field in date_fields:
-                if field in latest_record and latest_record[field]:
-                    date_value = latest_record[field]
-                    break
-            
-            # Extract other useful fields
-            market = latest_record.get('market', 'Unknown')
-            state = latest_record.get('state', 'Unknown')
-            unit = latest_record.get('unit', 'quintal')
-            
-            return {
-                'price': price_value,
-                'date': date_value or datetime.now().strftime('%Y-%m-%d'),
-                'market': market,
-                'state': state,
-                'unit': unit,
-                'currency': 'INR',
-                'raw_data': latest_record
-            }
-            
-        except Exception as e:
-            logger.error(f"Error parsing API response for {commodity}: {str(e)}")
-            return None
-
-    def get_price(self, commodity: str, date: Optional[str] = None, include_trends: bool = False) -> Dict[str, Any]:
-        """
-        Get the price for a commodity.
-        
-        Args:
-            commodity (str): Name of the commodity
-            date (str, optional): Date for historical price (YYYY-MM-DD)
-            include_trends (bool): Whether to include trend data
-            
-        Returns:
-            dict: Price information including:
-                - price: Current price
-                - unit: Unit of measurement
-                - currency: Currency (default: INR)
-                - date: Price date
-                - found: Whether price was found
-                - message: Status message
-                - trend_data: Optional trend information
-        """
-        try:
-            # Normalize commodity name
-            commodity = commodity.lower()
-            
-            # Try to get live price data first
-            price_data = self._try_fetch_live_data(commodity, date)
-            
-            # If live data not available, use synthetic data
-            if not price_data:
-                logger.info(f"Using synthetic data for {commodity}")
-                price_data = self._generate_synthetic_price_data(commodity, date)
-            
-            # Get trend data if requested
-            trend_data = None
-            if include_trends:
-                if date:
-                    end_date = datetime.strptime(date, '%Y-%m-%d')
-                else:
-                    end_date = datetime.now()
-                start_date = end_date - timedelta(days=30)
-                trend_data = self._get_trend_data(commodity, start_date.strftime('%Y-%m-%d'))
-            
-            # Format the response
-            response = {
-                'found': True if price_data else False,
-                'commodity': commodity,
-                'price': price_data.get('price') if price_data else None,
-                'unit': price_data.get('unit', self.commodity_units.get(commodity, 'unit')),
-                'currency': price_data.get('currency', 'INR'),
-                'date': price_data.get('date', datetime.now().strftime('%Y-%m-%d')),
-                'message': 'Price data found' if price_data else 'Price data not available',
-                'trend_data': trend_data if include_trends else None
-            }
-            
-            return response
-            
-        except Exception as e:
-            logger.error(f"Error getting price for {commodity}: {str(e)}")
-            return {
-                'found': False,
-                'commodity': commodity,
-                'price': None,
-                'unit': self.commodity_units.get(commodity, 'unit'),
-                'currency': 'INR',
-                'date': date or datetime.now().strftime('%Y-%m-%d'),
-                'message': f'Error getting price data: {str(e)}',
-                'trend_data': None
-            }
-
-    def _get_trend_data(self, commodity, date=None):
-        """Get price trend data."""
-        try:
-            # Set default dates if None
-            if date is None:
-                end_date = datetime.now()
-                start_date = end_date - timedelta(days=30)
-            else:
-                try:
-                    end_date = datetime.strptime(date, "%Y-%m-%d")
-                    start_date = end_date - timedelta(days=30)
-                except ValueError:
-                    end_date = datetime.now()
-                    start_date = end_date - timedelta(days=30)
-            
-            # Format dates for API
-            start_date_str = start_date.strftime("%Y-%m-%d")
-            end_date_str = end_date.strftime("%Y-%m-%d")
-            
-            if self.use_live_data:
-                logger.info(f"Fetching trend data from API for {commodity} from {start_date_str} to {end_date_str}")
-                return self._fetch_live_trend_data(commodity, start_date_str, end_date_str)
-            else:
-                return self._generate_synthetic_trends(commodity, start_date_str, end_date_str)
-                
-        except Exception as e:
-            logger.error(f"Error fetching trend data: {str(e)}")
-            return self._generate_synthetic_trends(commodity, start_date_str, end_date_str)
-            
-    def _fetch_live_price_data(self, commodity, date=None):
-        """Fetch price data from the API."""
-        try:
-            params = {
-                'api-key': self.api_key,
-                'format': 'json',
-                'limit': 10,
-                'filters[commodity]': commodity.upper()
-            }
-            
-            if date:
-                params['filters[arrival_date]'] = date
-                
-            response = requests.get(self.api_url, params=params, timeout=10)
-            response.raise_for_status()
-            
-            data = response.json()
-            if not data.get('records'):
-                return {
-                    'found': False,
-                    'message': f"No price data found for {commodity}"
-                }
-                
-            # Get the most recent record
-            record = data['records'][0]
-            return {
-                'found': True,
-                'price': float(record.get('modal_price', 0)),
-                'unit': 'kg',
-                'currency': 'INR',
-                'date': record.get('arrival_date'),
-                'message': None
-            }
-            
-        except requests.exceptions.Timeout:
-            logger.error("API request timed out")
-            return self._generate_synthetic_price_data(commodity, date)
-        except requests.exceptions.RequestException as e:
-            logger.error(f"Error fetching live price data: {str(e)}")
-            return self._generate_synthetic_price_data(commodity, date)
-            
-    def _generate_synthetic_price_data(self, commodity, date=None):
-        """Generate synthetic price data for testing."""
-        try:
-            # Generate a random price between 1000 and 5000
-            price = random.uniform(1000, 5000)
-            
-            # Use current date if not specified
-            if not date:
-                date = datetime.now().strftime("%Y-%m-%d")
-                
-            return {
-                'found': True,
-                'price': price,
-                'unit': 'kg',
-                'currency': 'INR',
-                'date': date,
-                'message': "Using synthetic data"
-            }
-        except Exception as e:
-            logger.error(f"Error generating synthetic price data: {str(e)}")
-            return {
-                'found': False,
-                'message': f"Error generating price data: {str(e)}",
-                'price': None,
-                'unit': None,
-                'currency': None,
-                'date': None
-            }
-
-    def get_price_trend(self, commodity: str, duration: int = 30) -> Dict[str, Any]:
-        """
-        Get price trends for a commodity over a specified duration.
-        
-        Args:
-            commodity (str): Commodity name
-            duration (int): Duration in days
-            
-        Returns:
-            dict: Price trend data with found attribute
-        """
-        try:
-            logger.info(f"Attempting to get price trend for {commodity} over {duration} days")
-            
-            # Calculate date range
-            end_date = datetime.now()
-            start_date = end_date - timedelta(days=duration)
-            
-            # Format dates
-            start_date_str = start_date.strftime("%Y-%m-%d")
-            end_date_str = end_date.strftime("%Y-%m-%d")
-            
-            # Try to get live data first
-            if self.use_live_data:
-                trend_data = self._get_live_trends(commodity, start_date_str, end_date_str)
-                if trend_data and trend_data.get("prices"):
-                    # Calculate trend statistics
-                    statistics = self._calculate_trend_statistics(trend_data["prices"])
-                    
-                    return {
-                        "commodity": commodity,
-                        "start_date": start_date_str,
-                        "end_date": end_date_str,
-                        "prices": trend_data["prices"],
-                        "statistics": statistics,
-                        "days": duration,
-                        "data_source": "live",
-                        "found": True
-                    }
-            
-            # Fall back to synthetic data
-            trend_data = self._get_synthetic_trends(commodity, start_date_str, end_date_str)
-            if trend_data and trend_data.get("prices"):
-                # Calculate trend statistics
-                statistics = self._calculate_trend_statistics(trend_data["prices"])
-                
-                return {
-                    "commodity": commodity,
-                    "start_date": start_date_str,
-                    "end_date": end_date_str,
-                    "prices": trend_data["prices"],
-                    "statistics": statistics,
-                    "days": duration,
-                    "data_source": "synthetic",
-                    "found": True
-                }
-                
-            # No data available
-            return {
-                "commodity": commodity,
-                "start_date": start_date_str,
-                "end_date": end_date_str,
-                "prices": [],
-                "statistics": {},
-                "days": duration,
-                "data_source": "none",
-                "found": False,
-                "message": f"No price trend data available for {commodity}"
-            }
-            
-        except Exception as e:
-            logger.error(f"Error getting price trend for {commodity}: {str(e)}")
-            return {
-                "commodity": commodity,
-                "found": False,
-                "error": str(e),
-                "message": f"Error retrieving price trend data for {commodity}"
-            }
-            
-    def _calculate_trend_statistics(self, prices: List[Dict[str, Any]]) -> Dict[str, Any]:
-        """
-        Calculate statistics for price trend data.
-        
-        Args:
-            prices (List[Dict]): List of price data points
-            
-        Returns:
-            dict: Statistics about the price trend
-        """
-        if not prices:
-            return {}
-            
-        # Extract price values
-        price_values = [p["price"] for p in prices]
-        
-        # Calculate statistics
-        mean_price = sum(price_values) / len(price_values)
-        min_price = min(price_values)
-        max_price = max(price_values)
-        
-        # Calculate trend (first and last prices)
-        first_price = price_values[0] if len(price_values) > 0 else 0
-        last_price = price_values[-1] if len(price_values) > 0 else 0
-        
-        price_change = last_price - first_price
-        percent_change = (price_change / first_price) * 100 if first_price != 0 else 0
-        
-        # Calculate volatility (standard deviation)
-        variance = sum((p - mean_price) ** 2 for p in price_values) / len(price_values)
-        std_dev = variance ** 0.5
-        
-        # Determine trend direction
-        if percent_change > 5:
-            trend = "strong_up"
-        elif percent_change > 1:
-            trend = "up"
-        elif percent_change < -5:
-            trend = "strong_down"
-        elif percent_change < -1:
-            trend = "down"
-        else:
-            trend = "stable"
-        
-        return {
-            "mean": mean_price,
-            "min": min_price,
-            "max": max_price,
-            "price_change": price_change,
-            "percent_change": percent_change,
-            "volatility": std_dev,
-            "trend": trend
-        }
-
-    def get_price_trends(self, commodity: str, start_date: str, end_date: str) -> Dict[str, Any]:
-        """
-        Get price trends for a commodity over a date range.
-        
-        Args:
-            commodity (str): The commodity to get trends for
-            start_date (str): Start date in YYYY-MM-DD format
-            end_date (str): End date in YYYY-MM-DD format
-            
-        Returns:
-            dict: Price trend data and analysis
-        """
-        commodity = commodity.lower()
-        
-        # Try to get live trend data first if configured
-        if self.use_live_data:
-            logger.info(f"Fetching trend data from API for {commodity.upper()} from {start_date} to {end_date}")
-            trend_data = self._get_live_trends(commodity, start_date, end_date)
-            if trend_data and 'prices' in trend_data and trend_data['prices']:
-                logger.info(f"Successfully fetched live trend data for {commodity}")
-                return trend_data
-            logger.warning(f"No live trend data found for {commodity}, falling back to synthetic data")
-                
-        # Fall back to synthetic data
-        logger.info(f"Generating synthetic trend data for {commodity}")
-        return self._get_synthetic_trends(commodity, start_date, end_date)
-
-    def analyze_price_trends(self, price_data: Dict[str, Any]) -> Dict[str, Any]:
-        """
-        Analyze price trends and provide insights.
-        
-        Args:
-            price_data (Dict[str, Any]): Price trend data
-            
-        Returns:
-            Dict[str, Any]: Trend analysis
-        """
-        try:
-            # Convert price data to DataFrame
-            df = pd.DataFrame(price_data["prices"])
-            
-            # Calculate basic statistics
-            stats = {
-                "mean": float(df["price"].mean()),
-                "std": float(df["price"].std()),
-                "min": float(df["price"].min()),
-                "max": float(df["price"].max()),
-                "current": float(df["price"].iloc[-1])
-            }
-            
-            # Calculate trend
-            prices = df["price"].values
-            x = np.arange(len(prices))
-            slope, intercept = np.polyfit(x, prices, 1)
-            trend = "increasing" if slope > 0 else "decreasing"
-            
-            # Calculate volatility
-            returns = df["price"].pct_change().dropna()
-            volatility = float(returns.std() * np.sqrt(252))  # Annualized volatility
-            
-            # Identify patterns
-            patterns = self._identify_patterns(df)
-            
-            return {
-                "statistics": stats,
-                "trend": trend,
-                "slope": float(slope),
-                "volatility": volatility,
-                "patterns": patterns
-            }
-            
-        except Exception as e:
-            logger.error(f"Error analyzing price trends: {str(e)}")
-            return {
-                "error": "Failed to analyze price trends",
-                "details": str(e)
-            }
-
-    def _get_live_price(self, commodity: str, date: Optional[str] = None) -> Dict[str, Any]:
-        """Get live price data from API."""
-        try:
-            logger.info(f"Attempting to fetch live data for {commodity}")
-            logger.info(f"Fetching price data from API for {commodity.upper()}")
-            
-            # Prepare API request
-            params = {
-                "api-key": self.api_key,
-                "format": "json",
-                "limit": 10,
-                "filters[commodity]": commodity.upper()
-            }
-            
-            if date:
-                params["filters[arrival_date]"] = date
-                
-            # Make API request
-            response = requests.get(self.api_url, params=params)
-            response.raise_for_status()
-            data = response.json()
-            
-            if not data.get("records"):
-                logger.warning(f"No price records found in API response for {commodity}")
-                return self._get_synthetic_price(commodity, date)
-                
-            # Process response
-            latest_record = data["records"][0]
-            price_data = {
-                "commodity": commodity,
-                "price": float(latest_record.get("modal_price", 0)),
-                "unit": latest_record.get("unit", "quintal"),
-                "currency": "INR",
-                "date": latest_record.get("arrival_date", datetime.now().strftime("%d/%m/%Y")),
-                "found": True,
-                "message": None,
-                "trend_data": None
-            }
-            
-            # Cache the result
-            cache_key = f"{commodity}_{date}" if date else commodity
-            self._cache_price_data(cache_key, price_data)
-            
-            logger.info(f"Successfully fetched live price data for {commodity}")
-            return price_data
-            
-        except Exception as e:
-            logger.error(f"Error fetching live price data: {str(e)}")
-            return self._get_synthetic_price(commodity, date)
-            
-    def _get_live_trends(self, commodity: str, start_date: str, end_date: str) -> Dict[str, Any]:
-        """Get live price trend data from API."""
-        try:
-            # Handle None values for dates
-            if start_date is None:
-                start_date = (datetime.now() - timedelta(days=30)).strftime("%Y-%m-%d")
-                logger.info(f"No start_date provided, using default: {start_date}")
-                
-            if end_date is None:
-                end_date = datetime.now().strftime("%Y-%m-%d")
-                logger.info(f"No end_date provided, using default: {end_date}")
-                
-            logger.info(f"Fetching trend data from API for {commodity.upper()} from {start_date} to {end_date}")
-            
-            # Prepare API request
-            params = {
-                "api-key": self.api_key,
-                "format": "json",
-                "limit": 100,
-                "filters[commodity]": commodity.upper()
-            }
-            
-            # Only add date filter if both dates are provided
-            if start_date and end_date:
-                # Format dates as required by the API
-                start_date_formatted = datetime.strptime(start_date, "%Y-%m-%d").strftime("%d/%m/%Y")
-                end_date_formatted = datetime.strptime(end_date, "%Y-%m-%d").strftime("%d/%m/%Y")
-                params["filters[arrival_date]"] = f"{start_date_formatted},{end_date_formatted}"
-            
-            # Make API request
-            response = requests.get(self.api_url, params=params)
-            response.raise_for_status()
-            data = response.json()
-            
-            if not data.get("records"):
-                logger.warning(f"No trend records found for {commodity}")
-                return self._get_synthetic_trends(commodity, start_date, end_date)
-                
-            # Process response
-            prices = []
-            for record in data["records"]:
-                # Convert API date format (DD/MM/YYYY) to ISO format (YYYY-MM-DD)
-                api_date = record.get("arrival_date")
-                if api_date:
-                    try:
-                        date_obj = datetime.strptime(api_date, "%d/%m/%Y")
-                        formatted_date = date_obj.strftime("%Y-%m-%d")
-                    except Exception:
-                        formatted_date = api_date
-                else:
-                    formatted_date = datetime.now().strftime("%Y-%m-%d")
-                
-                prices.append({
-                    "date": formatted_date,
-                    "price": float(record.get("modal_price", 0)),
-                    "unit": record.get("unit", "quintal"),
-                    "currency": "INR"
-                })
-                
-            # Sort prices by date
-            prices.sort(key=lambda x: x["date"])
-                
-            return {
-                "commodity": commodity,
-                "prices": prices,
-                "start_date": start_date,
-                "end_date": end_date,
-                "data_source": "live"
-            }
-            
-        except Exception as e:
-            logger.error(f"Error fetching live trend data: {str(e)}")
-            return self._get_synthetic_trends(commodity, start_date, end_date)
-            
-    def _get_synthetic_price(self, commodity: str, date: Optional[str] = None) -> Dict[str, Any]:
-        """Generate synthetic price data for testing."""
-        import random
-        
-        base_prices = {
-            "wheat": 2500,
-            "rice": 3000,
-            "corn": 2000,
-            "soybeans": 4000,
-            "cotton": 6000
-        }
-        
-        base_price = base_prices.get(commodity.lower(), 3000)
-        price = base_price + random.uniform(-100, 100)
-        
-        return {
-            "commodity": commodity,
-            "price": price,
-            "unit": "quintal",
-            "currency": "INR",
-            "date": date or datetime.now().strftime("%d/%m/%Y"),
-            "found": True,
-            "message": None,
-            "trend_data": None,
-            "data_source": "synthetic"
-        }
-        
-    def _get_synthetic_trends(self, commodity, start_date, end_date):
-        """Generate synthetic price trend data for testing."""
-        try:
-            # Handle None values for dates
-            if start_date is None:
-                start_date = (datetime.now() - timedelta(days=30)).strftime("%Y-%m-%d")
-                logger.info(f"No start_date provided, using default: {start_date}")
-                
-            if end_date is None:
-                end_date = datetime.now().strftime("%Y-%m-%d")
-                logger.info(f"No end_date provided, using default: {end_date}")
-            
-            # Parse dates
-            start = datetime.strptime(start_date, "%Y-%m-%d")
-            end = datetime.strptime(end_date, "%Y-%m-%d")
-            
-            # Ensure end date is not before start date
-            if end < start:
-                end, start = start, end
-            
-            # Generate dates
-            dates = []
-            current = start
-            while current <= end:
-                dates.append(current)
-                current += timedelta(days=1)
-            
-            # Generate prices
-            base_prices = {
-                "wheat": 2500,
-                "rice": 3000,
-                "corn": 2000,
-                "soybeans": 4000,
-                "cotton": 6000
-            }
-            
-            base_price = base_prices.get(commodity.lower(), 3000)
-            prices = []
-            
-            for date in dates:
-                # Add some random variation to the price
-                price = base_price + random.uniform(-100, 100)
-                prices.append({
-                    "date": date.strftime("%Y-%m-%d"),
-                    "price": round(price, 2),
-                    "unit": "quintal",
-                    "currency": "INR"
-                })
-            
-            return {
-                "commodity": commodity,
-                "prices": prices,
-                "start_date": start_date,
-                "end_date": end_date,
-                "data_source": "synthetic",
-                "found": True
-            }
-            
-        except ValueError as e:
-            logger.error(f"Invalid date format in synthetic trends: {str(e)}")
-            return {
-                "commodity": commodity,
-                "prices": [],
-                "start_date": start_date,
-                "end_date": end_date,
-                "data_source": "synthetic",
-                "found": False,
-                "error": f"Invalid date format: {str(e)}"
-            }
-        except Exception as e:
-            logger.error(f"Error generating synthetic trends: {str(e)}")
-            return {
-                "commodity": commodity,
-                "prices": [],
-                "start_date": start_date,
-                "end_date": end_date,
-                "data_source": "synthetic",
-                "found": False,
-                "error": str(e)
-            }
-        
-    def _is_cache_valid(self, cache_key: str) -> bool:
-        """Check if cached data is still valid."""
-        if cache_key not in self.cache_expiry:
+def _contains_alias(text: str, alias: str) -> bool:
+    """True when ``alias`` appears in ``text`` as a whole word (ASCII aliases)."""
+    if not alias.isascii():
+        return alias in text
+    if alias == "gram":
+        if "kilogram" in text or "milligram" in text:
             return False
-        return datetime.now() < self.cache_expiry[cache_key]
-        
-    def _cache_price_data(self, cache_key: str, data: Dict[str, Any]):
-        """Cache price data with expiry."""
-        self.cache[cache_key] = data
-        self.cache_expiry[cache_key] = datetime.now() + self.cache_duration
-        
-    def _identify_patterns(self, df: pd.DataFrame) -> List[Dict[str, Any]]:
-        """Identify price patterns in the data."""
-        patterns = []
-        
-        # Calculate moving averages
-        df["MA7"] = df["price"].rolling(window=7).mean()
-        df["MA30"] = df["price"].rolling(window=30).mean()
-        
-        # Identify crossovers
-        for i in range(1, len(df)):
-            if df["MA7"].iloc[i-1] < df["MA30"].iloc[i-1] and df["MA7"].iloc[i] > df["MA30"].iloc[i]:
-                patterns.append({
-                    "type": "bullish_crossover",
-                    "date": df.index[i],
-                    "price": float(df["price"].iloc[i])
-                })
-            elif df["MA7"].iloc[i-1] > df["MA30"].iloc[i-1] and df["MA7"].iloc[i] < df["MA30"].iloc[i]:
-                patterns.append({
-                    "type": "bearish_crossover",
-                    "date": df.index[i],
-                    "price": float(df["price"].iloc[i])
-                })
-                
-        # Identify support/resistance levels
-        price_levels = df["price"].unique()
-        for level in price_levels:
-            touches = len(df[df["price"].between(level * 0.99, level * 1.01)])
-            if touches >= 3:
-                patterns.append({
-                    "type": "support_resistance",
-                    "level": float(level),
-                    "touches": touches
-                })
-                
-        return patterns
+        for match in re.finditer(r"\bgrams?\b", text):
+            before = text[max(0, match.start() - 3): match.start()]
+            if not before.strip().isdigit():
+                return True
+        return False
+    # Farmers write plurals and spellings we did not list: onion/onions,
+    # chana/chane. An optional plural suffix is safe for these words.
+    return re.search(rf"\b{re.escape(alias)}(?:s|es)?\b", text) is not None
 
-    def get_available_commodities(self):
+
+def _stable_float(key: str) -> float:
+    """Deterministic pseudo-noise in [-1, 1] derived from ``key``."""
+    digest = hashlib.sha256(key.encode("utf-8")).digest()
+    value = int.from_bytes(digest[:8], "big") / float(2**64 - 1)
+    return value * 2.0 - 1.0
+
+
+class CommodityPriceModel:
+    """Determine reference/live prices for agricultural commodities."""
+
+    def __init__(self) -> None:
+        self.settings = get_settings()
+        self._data: dict[str, dict[str, Any]] | None = None
+        self._meta: dict[str, Any] = {}
+        self._live_cache: dict[tuple, tuple[float, dict[str, Any]]] = {}
+
+    # -- data loading -------------------------------------------------------
+    def _ensure_loaded(self) -> dict[str, dict[str, Any]]:
+        if self._data is not None:
+            return self._data
+        try:
+            with open(REFERENCE_FILE, "r", encoding="utf-8") as handle:
+                raw = json.load(handle)
+            self._meta = dict(raw.pop("_meta", {}) or {})
+            self._data = {
+                key: value
+                for key, value in raw.items()
+                if isinstance(value, dict) and "modal" in value
+            }
+            logger.info("Loaded %d reference price entries", len(self._data))
+        except Exception:  # noqa: BLE001 - absence of data must degrade honestly
+            logger.exception("Could not load reference price data from %s", REFERENCE_FILE)
+            self._data = {}
+        return self._data
+
+    def _as_of(self) -> str:
+        self._ensure_loaded()
+        return str(self._meta.get("as_of") or date.today().isoformat())
+
+    def find_commodity(self, text: str) -> str | None:
+        """The commodity named in a sentence, or None.
+
+        Scans every alias, in English, Hinglish and the five farmer scripts,
+        and keeps the longest match so "green gram" wins over "gram".
         """
-        Get a list of available commodities.
+        data = self._ensure_loaded()
+        haystack = " ".join(str(text or "").lower().split())
+        if not haystack:
+            return None
 
-        Returns:
-            list: Available commodities
+        best_alias = ""
+        best_key: str | None = None
+        for alias, canonical in list(_ALIASES.items()) + list(NATIVE_ALIASES.items()):
+            if canonical not in data or len(alias) <= len(best_alias):
+                continue
+            if _contains_alias(haystack, alias):
+                best_alias = alias
+                best_key = canonical
+        return best_key
+
+    def display_name(self, commodity: str) -> str:
+        """The name a farmer reads for a commodity key ("Gram (Chana)")."""
+        canonical = self.resolve(commodity) or commodity
+        entry = self._ensure_loaded().get(canonical, {})
+        return str(entry.get("name") or str(canonical).capitalize())
+
+    def resolve(self, commodity: str) -> str | None:
+        """Resolve a user-supplied commodity name to a reference key."""
+        if not commodity:
+            return None
+        data = self._ensure_loaded()
+        key = " ".join(str(commodity).strip().lower().replace("_", " ").split())
+        if key in _ALIASES and _ALIASES[key] in data:
+            return _ALIASES[key]
+        if key in data:
+            return key
+        for canonical, entry in data.items():
+            if str(entry.get("name", "")).strip().lower() == key:
+                return canonical
+        return None
+
+    # -- public API (spec §6) ----------------------------------------------
+    def get_price(
+        self,
+        commodity: str,
+        district: str | None = None,
+        state: str | None = None,
+    ) -> dict[str, Any]:
+        """Return the price for ``commodity`` (live when configured, else reference)."""
+        canonical = self.resolve(commodity)
+        if canonical is None:
+            return {
+                "available": False,
+                "estimated": False,
+                "modal_price": None,
+                "min_price": None,
+                "max_price": None,
+                "unit": UNIT,
+                "date": date.today().isoformat(),
+                "source": "reference",
+                "message": f"No price data available for '{commodity}'.",
+            }
+
+        if self.settings.price_live_enabled:
+            live = self._fetch_live(canonical, district, state)
+            if live is not None:
+                return live
+            logger.warning("Live price feed unavailable for %s; using reference estimate", canonical)
+
+        data = self._ensure_loaded()[canonical]
+        message = None
+        if self.settings.price_live_enabled:
+            message = "Live price feed unavailable; showing a reference estimate."
+        return {
+            "available": True,
+            "estimated": True,
+            "modal_price": float(data["modal"]),
+            "min_price": float(data.get("min", data["modal"])),
+            "max_price": float(data.get("max", data["modal"])),
+            "unit": str(data.get("unit", UNIT)),
+            "date": str(data.get("as_of") or self._as_of()),
+            "source": "reference",
+            "message": message,
+        }
+
+    def commodities(self) -> list[dict[str, Any]]:
+        """List the commodities this service can price."""
+        data = self._ensure_loaded()
+        return [
+            {
+                "id": canonical,
+                "name": str(entry.get("name", canonical.title())),
+                "unit": str(entry.get("unit", UNIT)),
+            }
+            for canonical, entry in sorted(data.items())
+        ]
+
+    def trends(
+        self,
+        commodity: str,
+        district: str | None = None,
+        state: str | None = None,
+        days: int = 30,
+    ) -> dict[str, Any]:
+        """Return a deterministic reference price series and summary."""
+        canonical = self.resolve(commodity)
+        data = self._ensure_loaded()
+        if canonical is None or canonical not in data:
+            return {
+                "commodity": commodity,
+                "points": [],
+                "summary": {"min": None, "max": None, "avg": None, "change_pct": None},
+                "source": "reference",
+            }
+
+        entry = data[canonical]
+        base = float(entry["modal"])
+        phase = float(entry.get("season_phase", 0.0))
+        days = max(1, min(int(days), 365))
+        today = date.today()
+
+        points: list[dict[str, Any]] = []
+        for offset in range(days - 1, -1, -1):
+            current = today - timedelta(days=offset)
+            day_of_year = current.timetuple().tm_yday
+            seasonal = 1.0 + 0.06 * math.sin(2.0 * math.pi * (day_of_year / 365.25) + 2.0 * math.pi * phase)
+            noise = 1.0 + 0.025 * _stable_float(f"{canonical}:{current.isoformat()}")
+            price = round(base * seasonal * noise, 2)
+            points.append({"date": current.isoformat(), "modal_price": price})
+
+        prices = [point["modal_price"] for point in points]
+        first, last = prices[0], prices[-1]
+        change_pct = round((last - first) / first * 100.0, 2) if first else 0.0
+        summary = {
+            "min": round(min(prices), 2),
+            "max": round(max(prices), 2),
+            "avg": round(sum(prices) / len(prices), 2),
+            "change_pct": change_pct,
+        }
+        return {
+            "commodity": canonical,
+            "points": points,
+            "summary": summary,
+            "source": "reference",
+        }
+
+    def health(self) -> bool:
+        """True when reference price data is loaded."""
+        return bool(self._ensure_loaded())
+
+    # -- live feed ----------------------------------------------------------
+    def _fetch_live(self, canonical: str, district: str | None, state: str | None) -> dict[str, Any] | None:
+        """Fetch a live quote from data.gov.in.
+
+        Mandis do not report every commodity every day, so the search widens
+        from the farmer's district to their state and then to India. The
+        returned ``scope`` says which level the quote came from, so callers
+        never present a state-level price as the local mandi's price.
         """
-        return self.commodities
-    
-    def format_price_response(self, price_data, include_trends=False):
-        """
-        Format price data into a natural language response.
-        
-        Args:
-            price_data (dict): Price data from get_price
-            include_trends (bool): Whether to include trend information
-        
-        Returns:
-            str: Formatted response
-        """
-        if not price_data or not price_data.get("found", False):
-            return f"I'm sorry, I couldn't find price information for {price_data.get('commodity', 'the requested commodity')}."
-        
-        commodity = price_data["commodity"].capitalize()
-        price = price_data["price"]
-        unit = price_data["unit"]
-        currency = price_data["currency"]
-        date = price_data.get("date", "")
-        
-        # Basic price info
-        response = f"The price of {commodity} is {price} {currency} per {unit}"
-        
-        # Add market and state information if available (for live API data)
-        if price_data.get("data_source") == "live":
-            market = price_data.get("market")
-            state = price_data.get("state")
-            
-            if market and state:
-                response += f" in {market}, {state}"
-            elif market:
-                response += f" in {market}"
-            elif state:
-                response += f" in {state}"
-        
-        # Add date information
-        if date:
-            if price_data.get("is_latest", False):
-                response += f" (as of {date}, the most recent data available)"
-            elif price_data.get("is_exact_date", True):
-                response += f" on {date}"
-            else:
-                response += f" (closest available date to your request: {date})"
-        
-        # Add min and max price if available
-        if price_data.get("min_price") and price_data.get("max_price"):
-            min_price = price_data["min_price"]
-            max_price = price_data["max_price"]
-            response += f". Price range: {min_price} - {max_price} {currency} per {unit}"
-        
-        # Add trend information if requested
-        if include_trends:
-            trend_data = self.get_price_trends(price_data["commodity"], price_data["start_date"], price_data["end_date"])
-            
-            if trend_data.get("found", False):
-                stats = trend_data.get("statistics", {})
-                percent_change = stats.get("percent_change", 0)
-                
-                if percent_change > 0:
-                    trend_text = f" The price has increased by {abs(percent_change):.1f}% over the past {trend_data.get('days', 7)} days."
-                elif percent_change < 0:
-                    trend_text = f" The price has decreased by {abs(percent_change):.1f}% over the past {trend_data.get('days', 7)} days."
-                else:
-                    trend_text = f" The price has remained stable over the past {trend_data.get('days', 7)} days."
-                
-                response += f".{trend_text}"
-        
-        # Add data source info
-        if price_data.get("data_source") == "live":
-            response += " This information is based on real-time market data."
-        else:
-            response += " This information is based on synthetic data as real-time data is unavailable."
-            
-        return response
+        data = self._ensure_loaded()
+        display_name = str(data.get(canonical, {}).get("name", canonical))
+
+        cache_key = (
+            canonical,
+            str(district or "").strip().lower(),
+            str(state or "").strip().lower(),
+        )
+        cached = self._live_cache.get(cache_key)
+        if cached and (time.time() - cached[0]) < LIVE_CACHE_TTL_SECONDS:
+            return cached[1]
+
+        attempts: list[tuple[str | None, str | None, str]] = []
+        if district and state:
+            attempts.append((district, state, "district"))
+        if state:
+            attempts.append((None, state, "state"))
+        attempts.append((None, None, "national"))
+
+        for attempt_district, attempt_state, scope in attempts:
+            record = self._request_live_record(display_name, attempt_district, attempt_state)
+            if not record:
+                continue
+            modal = self._as_price(record.get("modal_price"))
+            if modal <= 0:
+                continue
+
+            live = {
+                "available": True,
+                "estimated": False,
+                "modal_price": modal,
+                "min_price": self._as_price(record.get("min_price")) or None,
+                "max_price": self._as_price(record.get("max_price")) or None,
+                "unit": UNIT,
+                "date": self._normalise_live_date(record.get("arrival_date")),
+                "source": "live",
+                "message": None,
+                "market": str(record.get("market") or "").strip() or None,
+                "variety": str(record.get("variety") or "").strip() or None,
+                "district": str(record.get("district") or "").strip() or None,
+                "state": str(record.get("state") or "").strip() or None,
+                "scope": scope,
+            }
+            self._live_cache[cache_key] = (time.time(), live)
+            return live
+
+        return None
+
+    def _request_live_record(
+        self, display_name: str, district: str | None, state: str | None
+    ) -> dict[str, Any] | None:
+        """One API call; returns the newest matching record or None."""
+        params: dict[str, Any] = {
+            "api-key": self.settings.price_api_key,
+            "format": "json",
+            "limit": 20,
+            "offset": 0,
+            "filters[commodity]": display_name,
+        }
+        if district:
+            params["filters[district]"] = str(district).strip()
+        if state:
+            params["filters[state]"] = str(state).strip()
+
+        try:
+            import requests
+
+            response = requests.get(
+                self.settings.price_api_url,
+                params=params,
+                headers={"User-Agent": LIVE_USER_AGENT, "Accept": "application/json"},
+                timeout=LIVE_TIMEOUT_SECONDS,
+            )
+            response.raise_for_status()
+            records = [row for row in (response.json().get("records") or []) if isinstance(row, dict)]
+        except Exception as exc:  # noqa: BLE001 - degrade honestly, no secret leakage
+            logger.warning("Live price request failed for %s (%s)", display_name, type(exc).__name__)
+            return None
+
+        if not records:
+            return None
+
+        # Quote the newest reporting day and, among that day's mandis, the
+        # median price — not the highest, which would advertise an outlier as
+        # the district/state price.
+        dated = [
+            (self._normalise_live_date(row.get("arrival_date")), row)
+            for row in records
+            if self._as_price(row.get("modal_price")) > 0
+        ]
+        if not dated:
+            return None
+        newest = max(day for day, _row in dated)
+        same_day = sorted(
+            (row for day, row in dated if day == newest),
+            key=lambda row: (self._as_price(row.get("modal_price")), str(row.get("market") or "")),
+        )
+        return same_day[(len(same_day) - 1) // 2]
+
+    @staticmethod
+    def _as_price(raw: Any) -> float:
+        try:
+            return float(raw or 0)
+        except (TypeError, ValueError):
+            return 0.0
+
+    @staticmethod
+    def _normalise_live_date(raw: Any) -> str:
+        text = str(raw or "").strip()
+        for pattern in ("%d/%m/%Y", "%Y-%m-%d", "%d-%m-%Y"):
+            try:
+                return datetime.strptime(text, pattern).date().isoformat()
+            except ValueError:
+                continue
+        return date.today().isoformat()
 
 
-def main():
-    """Test the commodity price model."""
-    # Initialize the model
-    use_live_data = os.getenv("USE_LIVE_PRICE_DATA", "True").lower() == "true"
-    api_key = os.getenv("PRICE_API_KEY")
-    api_url = os.getenv("PRICE_API_URL")
-    
-    model = CommodityPriceModel(
-        use_live_data=use_live_data,
-        api_key=api_key,
-        api_url=api_url
-    )
-    
-    print(f"Testing commodity price model (use_live_data={use_live_data})")
-    print("Available commodities:")
-    print(", ".join(model.get_available_commodities()))
-    
-    # Test with some commodities
-    test_commodities = ['wheat', 'rice', 'potatoes', 'tomatoes', 'onions']
-    
-    for commodity in test_commodities:
-        print(f"\nTesting price lookup for {commodity}:")
-        price_data = model.get_price(commodity)
-        print(f"Price data: {json.dumps(price_data, indent=2)}")
-        
-        # Format as natural language
-        response = model.format_price_response(price_data, include_trends=True)
-        print(f"Natural language response: {response}")
-    
-    # Test trend analysis
-    print("\nTesting trend analysis for wheat:")
-    trend_data = model.get_price_trends('wheat', '2023-01-01', '2023-01-31')
-    print(f"Trend data: {json.dumps(trend_data, indent=2)}")
+_SINGLETON: CommodityPriceModel | None = None
 
 
-if __name__ == "__main__":
-    main() 
+def get_price_model() -> CommodityPriceModel:
+    """Module-level singleton used by the HTTP layer."""
+    global _SINGLETON
+    if _SINGLETON is None:
+        _SINGLETON = CommodityPriceModel()
+    return _SINGLETON

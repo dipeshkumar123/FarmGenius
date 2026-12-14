@@ -7,12 +7,82 @@ import json
 from nltk.tokenize import word_tokenize
 from nltk.stem import WordNetLemmatizer
 
+from src.services.answer_validator import shares_content_word, validate_answer
+
 # Configure logging
 logging.basicConfig(
     level=logging.INFO,
     format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
 )
 logger = logging.getLogger(__name__)
+
+#: Ground rules for every farmer-facing LLM answer. The model has no way to
+#: verify Indian label doses, so it is told to defer rather than improvise.
+SYSTEM_PROMPT = (
+    "You are an agricultural advisor for Indian smallholder farmers. "
+    "Answer in the farmer's language, in plain words a farmer can act on. "
+    "Give at most 8 short sentences or 6 bullet points, ending on a complete "
+    "sentence. "
+    "Rules: never invent a citation, link, scheme name, phone number, price or "
+    "office. Never state a pesticide dose without saying it must match the "
+    "product label. If you are not sure, say so plainly and tell the farmer to "
+    "ask their local KVK (Krishi Vigyan Kendra). Prefer practices suited to "
+    "Indian conditions and small holdings. "
+    "When the farmer asks for more detail on an earlier answer, continue that "
+    "answer instead of starting again; up to 12 sentences is allowed then. "
+    "A price, weather figure or disease record given to you as our verified "
+    "record is the only one you may quote; repeat its numbers exactly. If no "
+    "record is given, give no rupee amount, no temperature and no dose at all."
+)
+
+
+def _conversation_messages(
+    turns, max_turns: int = 8, max_chars: int = 4000
+) -> list[dict]:
+    """Earlier chat turns as provider messages, oldest first.
+
+    Adjacent turns with the same role are merged because some providers reject
+    two user messages in a row. The result never starts with an assistant turn:
+    context must begin with the farmer's own words.
+    """
+    messages: list[dict] = []
+    for turn in list(turns or [])[-max_turns:]:
+        if not isinstance(turn, dict):
+            continue
+        text = str(turn.get("text") or "").strip()[:2000]
+        if not text:
+            continue
+        role = (
+            "assistant"
+            if str(turn.get("role") or "").lower() in {"bot", "assistant"}
+            else "user"
+        )
+        if messages and messages[-1]["role"] == role:
+            messages[-1]["content"] += "\n\n" + text
+        else:
+            messages.append({"role": role, "content": text})
+
+    total = sum(len(message["content"]) for message in messages)
+    while messages and total > max_chars:
+        total -= len(messages.pop(0)["content"])
+    while messages and messages[0]["role"] == "assistant":
+        messages.pop(0)
+    return messages
+
+#: How each UI language is named in the prompt, with the script it needs.
+LANGUAGE_NAMES = {
+    "en": "English",
+    "hi": "Hindi, written in Devanagari script",
+    "mr": "Marathi, written in Devanagari script",
+    "kn": "Kannada, written in Kannada script",
+    "te": "Telugu, written in Telugu script",
+    "ta": "Tamil, written in Tamil script",
+}
+
+RETRY_INSTRUCTION = (
+    "\n\nYour previous answer was cut off at the end. Answer again in fewer "
+    "words, and end at a natural sentence boundary with nothing trailing."
+)
 
 class DeepSeekModel:
     """
@@ -40,7 +110,10 @@ class DeepSeekModel:
             })
         logger.info("DeepSeek model initialized successfully" if self.available else "DeepSeek model initialized in limited mode (no API key)")
         self.model = "deepseek/deepseek-chat"  # Updated model name for OpenRouter
+        # Advice answers need room to finish; the retry budget is used once when
+        # the provider reports finish_reason == "length".
         self.max_tokens = 1000
+        self.max_tokens_retry = 1600
         self.temperature = 0.7
         self.top_p = 0.95
         self.frequency_penalty = 0.0
@@ -129,10 +202,14 @@ class DeepSeekModel:
                     "found": False
                 }
             
-            # Handle OpenRouter's response format
+            # Handle OpenRouter's response format. finish_reason is part of
+            # the contract: "length" means the text was cut at the token cap
+            # and must not be presented as a complete answer.
             if "choices" in response and len(response["choices"]) > 0:
+                choice = response["choices"][0]
                 return {
-                    "response": response["choices"][0]["message"]["content"],
+                    "response": choice["message"]["content"],
+                    "finish_reason": choice.get("finish_reason"),
                     "found": True
                 }
             else:
@@ -271,120 +348,125 @@ class DeepSeekModel:
             Dict[str, Any]: Response data
         """
         try:
-            # First try FAQ model
-            from src.services.faq_model import FAQModel
-            faq_model = FAQModel()
-            faq_response = faq_model.get_answer(query)
-            
-            # Convert FAQ response to our format
+            conversation = (context or {}).get("conversation") or []
             local_response = {
-                "success": faq_response.get('found_answer', False),
-                "response_text": faq_response.get('results', [{}])[0].get('answer', '') if faq_response.get('results') else '',
-                "confidence": faq_response.get('results', [{}])[0].get('score', 0.0) if faq_response.get('results') else 0.0,
+                "success": False,
+                "response_text": "",
+                "confidence": 0.0,
                 "source": "faq_model",
-                "found": faq_response.get('found_answer', False)
+                "found": False,
+                "validated": False,
             }
-            
-            # Analyze local response quality
-            local_quality = self.analyze_response_quality(local_response)
-            
-            # Get quality threshold from environment or use default
-            quality_threshold = float(os.getenv("DEEPSEEK_QUALITY_THRESHOLD", "0.7"))
-            
-            # If local response quality is good enough, use it
-            if local_quality >= quality_threshold and local_response.get('confidence', 0.0) >= 0.7:
-                logger.info(f"Using FAQ model response (quality: {local_quality:.2f}, confidence: {local_response.get('confidence', 0.0):.2f})")
-                return local_response
-            
-            # If local quality is low, try DeepSeek API
-            logger.info(f"FAQ model quality ({local_quality:.2f}) or confidence ({local_response.get('confidence', 0.0):.2f}) below threshold. Using DeepSeek API.")
-            
-            # Prepare messages for the API
-            messages = [
-                {
-                    "role": "system",
-                    "content": "You are an agricultural expert assistant. Provide accurate, helpful, and concise responses about farming, crops, weather, and related topics."
-                },
-                {
-                    "role": "user",
-                    "content": self._prepare_prompt(query, context)
+
+            if not conversation:
+                # First try FAQ model for standalone questions
+                from src.services.faq_model import FAQModel
+                faq_model = FAQModel()
+                faq_response = faq_model.get_answer(query)
+
+                top = (faq_response.get('results') or [{}])[0]
+                found_faq = bool(faq_response.get('found_answer', False))
+                answer_text = str(top.get('answer') or '')
+                # A close embedding is not a match: "how to make biryani"
+                # must not take the compost answer. The two questions must
+                # share a real word, and the answer must be usable.
+                if found_faq and not shares_content_word(query, top.get('question', '')):
+                    found_faq = False
+                if found_faq:
+                    check = validate_answer(answer_text, None)
+                    if not check.ok:
+                        logger.warning(
+                            "FAQ answer rejected (%s)", ",".join(check.reasons) or "unknown"
+                        )
+                        found_faq = False
+                    else:
+                        answer_text = check.text
+                local_response = {
+                    "success": found_faq,
+                    "response_text": answer_text if found_faq else '',
+                    "confidence": top.get('score', 0.0) if found_faq else 0.0,
+                    "source": "faq_model",
+                    "found": found_faq,
+                    "validated": found_faq,
                 }
-            ]
+
+                # Analyze local response quality
+                local_quality = self.analyze_response_quality(local_response)
+
+                # Get quality threshold from environment or use default
+                quality_threshold = float(os.getenv("DEEPSEEK_QUALITY_THRESHOLD", "0.7"))
+
+                # If local response quality is good enough, use it
+                if local_quality >= quality_threshold and local_response.get('confidence', 0.0) >= 0.7:
+                    logger.info(f"Using FAQ model response (quality: {local_quality:.2f}, confidence: {local_response.get('confidence', 0.0):.2f})")
+                    return local_response
+
+                # If local quality is low, try DeepSeek API
+                logger.info(f"FAQ model quality ({local_quality:.2f}) or confidence ({local_response.get('confidence', 0.0):.2f}) below threshold. Using DeepSeek API.")
             
-            # Make API request using the chat method
-            api_response = self.chat(messages, temperature=0.7, max_tokens=500)
-            
-            if not api_response.get('found'):
+            # Prepare messages for the API: system rules, then the earlier
+            # turns of this chat, then the current question.
+            messages = [{"role": "system", "content": SYSTEM_PROMPT}]
+            messages.extend(_conversation_messages((context or {}).get("conversation")))
+            messages.append(
+                {"role": "user", "content": self._prepare_prompt(query, context)}
+            )
+
+            api_response = self.chat(messages, temperature=0.4, max_tokens=self.max_tokens)
+
+            # A "length" finish means the provider cut the text at the cap. Retry
+            # once with a larger budget and a shorter-answer instruction before
+            # accepting anything, so a farmer is not shown half an answer.
+            if api_response.get("found") and api_response.get("finish_reason") == "length":
+                logger.info("Answer hit the token cap; retrying with a larger budget")
+                retry_messages = list(messages)
+                retry_messages[-1] = {
+                    "role": "user",
+                    "content": retry_messages[-1]["content"] + RETRY_INSTRUCTION,
+                }
+                retry = self.chat(
+                    retry_messages,
+                    temperature=0.2,
+                    max_tokens=self.max_tokens_retry,
+                )
+                if retry.get("found"):
+                    api_response = retry
+
+            if not api_response.get("found"):
                 logger.warning("Failed to get response from DeepSeek API. Falling back to FAQ model.")
                 return local_response
-            
-            # Create response object
+
+            # Structure is checked here. The script check belongs to the chat
+            # layer, which knows the requested language and translates first.
+            check = validate_answer(api_response.get("response", ""), None)
+
             response = {
-                "success": True,
-                "response_text": api_response['response'],
-                "confidence": 0.8,  # Default confidence for API responses
+                "success": check.ok,
+                "response_text": check.text,
+                # An LLM answer is only as trustworthy as its check; a rejected
+                # answer reports no confidence at all.
+                "confidence": 0.8 if check.ok else 0.0,
                 "source": "deepseek_api",
-                "found": True
+                "found": bool(check.ok),
+                "validated": bool(check.ok),
+                "truncated": bool(
+                    check.truncated or api_response.get("finish_reason") == "length"
+                ),
+                "validation_notes": check.reasons,
             }
-            
-            # Retrain FAQ model with DeepSeek's response
-            self._retrain_local_model(query, response)
-            
+            if not check.ok:
+                logger.warning(
+                    "Rejected LLM answer (%s): %s",
+                    ",".join(check.reasons) or "unknown",
+                    (check.text or "")[:120],
+                )
+
+            # Never mutate the FAQ dataset/model from a request: training is offline only.
             return response
             
         except Exception as e:
             logger.error(f"Error in hybrid response generation: {str(e)}")
             return self._generate_fallback_response(query, context)
-    
-    def _retrain_local_model(self, query: str, response: Dict[str, Any]) -> None:
-        """
-        Retrain the local model using DeepSeek's response.
-        
-        Args:
-            query (str): Original query
-            response (Dict[str, Any]): DeepSeek's response
-        """
-        try:
-            # Prepare training data
-            training_data = {
-                "query": query,
-                "response": response.get('response_text', ''),
-                "quality_score": self.analyze_response_quality(response)
-            }
-            
-            # Log the retraining attempt
-            logger.info(f"Retraining local model with DeepSeek response (quality: {training_data['quality_score']:.2f})")
-            
-            # Get the FAQ model instance
-            from src.services.faq_model import FAQModel
-            from src.utils.file_utils import get_project_root
-            import pandas as pd
-            
-            # Load existing FAQ data
-            faq_data_path = os.path.join(get_project_root(), 'dataset', 'processed', 'processed_faq.csv')
-            existing_faq_data = pd.read_csv(faq_data_path)
-            
-            # Create new FAQ entry
-            new_entry = pd.DataFrame({
-                'question': [query],
-                'answers': [response.get('response_text', '')],
-                'clean_question': [self._preprocess_query(query)]
-            })
-            
-            # Append new entry to existing data
-            updated_faq_data = pd.concat([existing_faq_data, new_entry], ignore_index=True)
-            
-            # Save updated FAQ data
-            updated_faq_data.to_csv(faq_data_path, index=False)
-            logger.info(f"Updated FAQ data saved with {len(updated_faq_data)} entries")
-            
-            # Retrain the FAQ model with updated data
-            faq_model = FAQModel()
-            faq_model.train(updated_faq_data)
-            logger.info("FAQ model retrained successfully")
-            
-        except Exception as e:
-            logger.error(f"Error retraining local model: {str(e)}")
     
     def _preprocess_query(self, query: str) -> str:
         """
@@ -426,11 +508,30 @@ class DeepSeekModel:
             if 'intent' in context:
                 prompt = f"Intent: {context['intent']}\nQuery: {query}"
             
-            if 'previous_responses' in context:
+            if context.get('previous_responses'):
                 prompt = f"Previous context:\n{context['previous_responses']}\n\nCurrent query: {query}"
             
             if 'user_preferences' in context:
                 prompt = f"User preferences:\n{context['user_preferences']}\n\nQuery: {query}"
+
+            # The model has no other way to know which language the farmer
+            # asked the app for; without this it answers in whatever language
+            # the question seems to imply.
+            language = str(context.get('language') or 'en').lower()[:2]
+            name = LANGUAGE_NAMES.get(language, LANGUAGE_NAMES['en'])
+            prompt += f"\n\nWrite your whole answer in {name}, whatever language the question is in."
+
+            # A curated record (our own disease database entry, for example) is
+            # given to the model so it answers about the farmer's question
+            # instead of inventing a different diagnosis.
+            grounding = context.get('grounding')
+            if grounding:
+                prompt += (
+                    "\n\nOur verified record for this crop or condition "
+                    "(do not contradict it):\n" + str(grounding)[:1200]
+                    + "\n\nUse the record's figures in your answer. When it states "
+                    "a price, give that price and its date first, then your advice."
+                )
         
         return prompt
     
@@ -545,6 +646,7 @@ class DeepSeekModel:
             "success": True,
             "response_text": response_text,
             "confidence": 0.6,  # Lower confidence for fallback responses
-            "source": "deepseek_fallback",
+            # Canned text: no LLM was contacted, so it must not be labelled llm.
+            "source": "static",
             "found": True  # Adding the found attribute to prevent errors
         } 

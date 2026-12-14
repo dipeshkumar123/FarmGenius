@@ -18,10 +18,32 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
+OPEN_METEO_GEOCODE_URL = "https://geocoding-api.open-meteo.com/v1/search"
+OPEN_METEO_FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
+# A synthetic fallback is retried soon so a brief outage does not pin a district
+# to made-up values for the full live cache window.
+SYNTHETIC_CACHE_TTL = timedelta(minutes=5)
+
+
+def _series_value(block: Dict[str, Any], key: str, index: int, default: Any = None) -> Any:
+    """Read one value from an Open-Meteo block.
+
+    Daily blocks are column-oriented arrays; the current block is a flat
+    object, so a scalar is returned as-is.
+    """
+    values = block.get(key)
+    if isinstance(values, list):
+        return values[index] if index < len(values) else default
+    return values if values is not None else default
+
+
 class WeatherModel:
     """
-    Model to provide weather information for agricultural purposes.
-    Uses synthetic data to simulate weather conditions.
+    Weather information for agricultural purposes.
+
+    Live data comes from Open-Meteo (no API key); synthetic values are only a
+    last-resort fallback when the network is unavailable, and are always
+    labelled ``data_source: synthetic``.
     """
     
     def __init__(self):
@@ -31,17 +53,30 @@ class WeatherModel:
         
         # Configure settings from environment
         self.use_live_data = os.getenv("USE_LIVE_WEATHER_DATA", "False").lower() == "true"
-        self.api_key = os.getenv("WEATHER_API_KEY")
-        self.api_url = os.getenv("WEATHER_API_URL")
-        
+
         logger.info(f"Weather model initialized with live data: {self.use_live_data}")
         if self.use_live_data:
-            logger.info("Using WeatherAPI.com for live weather data")
-        
-        # Cache for weather data
-        self.weather_cache = {}
-        self.cache_timestamp = None
-        self.cache_expiry = timedelta(hours=1)  # Cache expires after 1 hour for weather data
+            logger.info("Using Open-Meteo for live weather data")
+
+        # Per-location cache: key -> (fetched_at, payload). A single shared
+        # timestamp used to refresh every location at once.
+        self.weather_cache: Dict[str, Tuple[datetime, Dict[str, Any]]] = {}
+        self.cache_expiry = timedelta(hours=1)
+        self.geocode_cache: Dict[str, Optional[Dict[str, Any]]] = {}
+
+        # WMO weather interpretation codes returned by Open-Meteo.
+        self.wmo_conditions = {
+            0: "Clear", 1: "Mainly Clear", 2: "Partly Cloudy", 3: "Overcast",
+            45: "Foggy", 48: "Rime Fog",
+            51: "Light Drizzle", 53: "Drizzle", 55: "Heavy Drizzle",
+            56: "Freezing Drizzle", 57: "Freezing Drizzle",
+            61: "Light Rain", 63: "Moderate Rain", 65: "Heavy Rain",
+            66: "Freezing Rain", 67: "Freezing Rain",
+            71: "Light Snow", 73: "Snow", 75: "Heavy Snow", 77: "Snow Grains",
+            80: "Light Showers", 81: "Rain Showers", 82: "Violent Showers",
+            85: "Snow Showers", 86: "Heavy Snow Showers",
+            95: "Thunderstorm", 96: "Thunderstorm with Hail", 99: "Thunderstorm with Hail",
+        }
         
         # Default locations for demo
         self.default_locations = [
@@ -112,22 +147,27 @@ class WeatherModel:
         
         logger.info("Weather model initialized")
     
-    def _is_cache_valid(self, location, forecast=False):
-        """Check if the cache is still valid for a location."""
-        if not self.cache_timestamp:
-            return False
-        
-        cache_key = self._get_cache_key(location, forecast)
-        if cache_key not in self.weather_cache:
-            return False
-        
-        time_elapsed = datetime.now() - self.cache_timestamp
-        return time_elapsed < self.cache_expiry
-    
-    def _get_cache_key(self, location, forecast=False):
-        """Generate a cache key for weather data."""
-        prefix = "forecast_" if forecast else "current_"
-        return f"{prefix}{location.lower().replace(' ', '_')}"
+    def _cache_get(self, key: str) -> Optional[Dict[str, Any]]:
+        """Return a cached payload until it expires; otherwise drop it."""
+        entry = self.weather_cache.get(key)
+        if not entry:
+            return None
+        expires_at, payload = entry
+        if datetime.now() >= expires_at:
+            self.weather_cache.pop(key, None)
+            return None
+        return payload
+
+    def _cache_set(
+        self,
+        key: str,
+        payload: Dict[str, Any],
+        ttl: Optional[timedelta] = None,
+    ) -> None:
+        self.weather_cache[key] = (datetime.now() + (ttl or self.cache_expiry), payload)
+
+    def _get_cache_key(self, location: str) -> str:
+        return f"weather:{location.strip().lower()}"
     
     def _normalize_location(self, location: str) -> str:
         """
@@ -166,114 +206,154 @@ class WeatherModel:
         
         return location
     
-    def _try_fetch_live_data(self, location, forecast=False):
-        """
-        Try to fetch live weather data from the API.
-        """
+    def _geocode(self, location: str) -> Optional[Dict[str, Any]]:
+        """Resolve "District, State, India" to coordinates via Open-Meteo."""
+        if location in self.geocode_cache:
+            return self.geocode_cache[location]
+
+        parts = [part.strip() for part in location.split(",") if part.strip()]
+        name = parts[0] if parts else location
+        region = parts[1] if len(parts) > 1 and parts[1].lower() != "india" else None
+
+        match = None
         try:
-            # Normalize location name
-            normalized_location = self._normalize_location(location)
-            
-            # Construct API URL
-            endpoint = "forecast.json" if forecast else "current.json"
-            url = f"{self.api_url}/{endpoint}"
-            
-            # Prepare parameters
-            params = {
-                "key": self.api_key,
-                "q": normalized_location,
-                "aqi": "no"
-            }
-            
-            if forecast:
-                params["days"] = 7
-            
-            # Make API request
-            response = requests.get(url, params=params)
-            
-            if response.status_code == 200:
-                return response.json()
-            else:
-                logger.warning(f"API request failed with status {response.status_code}: {response.text}")
-                return None
-                
+            response = requests.get(
+                OPEN_METEO_GEOCODE_URL,
+                params={
+                    "name": name,
+                    "count": 5,
+                    "language": "en",
+                    "format": "json",
+                    "countryCode": "IN",
+                },
+                timeout=10,
+            )
+            response.raise_for_status()
+            results = (response.json() or {}).get("results") or []
+            if results:
+                match = results[0]
+                if region:
+                    for row in results:
+                        if str(row.get("admin1", "")).lower().startswith(region.lower()):
+                            match = row
+                            break
         except Exception as e:
-            logger.error(f"Error fetching live weather data: {str(e)}")
+            logger.warning(f"Open-Meteo geocoding failed for {location}: {str(e)}")
+
+        # Only successful lookups are cached: caching a transient failure would
+        # keep the district on synthetic data until the process restarts.
+        if match:
+            self.geocode_cache[location] = match
+        return match
+
+    def _fetch_open_meteo(self, location: str, days: int = 7) -> Optional[Dict[str, Any]]:
+        """Fetch current conditions and a daily forecast from Open-Meteo."""
+        geo = self._geocode(location)
+        if not geo:
+            logger.warning(f"Could not geocode '{location}'; no live weather available")
             return None
-    
-    def _parse_current_api_response(self, api_data):
-        """
-        Parse current weather API response to our standard format.
-        
-        Args:
-            api_data (dict): API response data
-            
-        Returns:
-            dict: Standardized weather data
-        """
+
         try:
-            current = api_data.get('current', {})
-            location = api_data.get('location', {})
-            
-            # Extract the data we need
-            return {
-                'location': f"{location.get('name', 'Unknown')}, {location.get('country', 'Unknown')}",
-                'condition': current.get('condition', {}).get('text', 'Unknown'),
-                'temperature_c': current.get('temp_c', 0),
-                'temperature_f': current.get('temp_f', 32),
-                'humidity': current.get('humidity', 0),
-                'wind_speed_kmh': current.get('wind_kph', 0),
-                'wind_direction': current.get('wind_dir', 'N'),
-                'precipitation_mm': current.get('precip_mm', 0),
-                'data_source': 'live_api',
-                'timestamp': datetime.now().strftime('%Y-%m-%d %H:%M:%S')
-            }
+            response = requests.get(
+                OPEN_METEO_FORECAST_URL,
+                params={
+                    "latitude": geo["latitude"],
+                    "longitude": geo["longitude"],
+                    "current": (
+                        "temperature_2m,relative_humidity_2m,precipitation,"
+                        "weather_code,wind_speed_10m,wind_direction_10m"
+                    ),
+                    "daily": (
+                        "weather_code,temperature_2m_max,temperature_2m_min,"
+                        "precipitation_sum,precipitation_probability_max,"
+                        "wind_speed_10m_max,relative_humidity_2m_mean"
+                    ),
+                    "timezone": "auto",
+                    "wind_speed_unit": "kmh",
+                    "forecast_days": max(1, min(days, 7)),
+                },
+                timeout=10,
+            )
+            response.raise_for_status()
+            payload = response.json() or {}
         except Exception as e:
-            logger.error(f"Error parsing API response: {str(e)}")
+            logger.warning(f"Open-Meteo request failed for {location}: {str(e)}")
             return None
-    
-    def _parse_forecast_api_response(self, api_data):
-        """
-        Parse forecast API response to our standard format.
-        
-        Args:
-            api_data (dict): API response data
-            
-        Returns:
-            dict: Standardized forecast data
-        """
-        try:
-            location = api_data.get('location', {})
-            forecast = api_data.get('forecast', {})
-            forecast_days = forecast.get('forecastday', [])
-            
-            daily_forecast = []
-            
-            for day_data in forecast_days:
-                day = day_data.get('date')
-                day_obj = day_data.get('day', {})
-                
-                daily_forecast.append({
-                    'date': day,
-                    'condition': day_obj.get('condition', {}).get('text', 'Unknown'),
-                    'temp_c_max': day_obj.get('maxtemp_c', 0),
-                    'temp_c_min': day_obj.get('mintemp_c', 0),
-                    'humidity': day_obj.get('avghumidity', 0),
-                    'wind_speed_kmh': day_obj.get('maxwind_kph', 0),
-                    'precipitation_chance': day_obj.get('daily_chance_of_rain', 0),
-                    'precipitation_mm': day_obj.get('totalprecip_mm', 0)
-                })
-            
-            return {
-                'location': f"{location.get('name', 'Unknown')}, {location.get('country', 'Unknown')}",
-                'forecast_days': daily_forecast,
-                'data_source': 'live_api',
-                'timestamp': datetime.now().strftime('%Y-%m-%d %H:%M:%S')
-            }
-        except Exception as e:
-            logger.error(f"Error parsing forecast API response: {str(e)}")
+
+        block = payload.get("current") or {}
+        daily = payload.get("daily") or {}
+        # A partial payload must not be reported as live data.
+        if block.get("temperature_2m") is None or not (daily.get("time") or []):
+            logger.warning(f"Open-Meteo returned an incomplete payload for {location}")
             return None
+        code = block.get("weather_code")
+        temp_c = _series_value(block, "temperature_2m", 0, 0.0)
+        degrees = block.get("wind_direction_10m")
+        compass = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"]
+        direction = compass[int((float(degrees) % 360) / 45 + 0.5) % 8] if degrees is not None else "N"
+
+        current = {
+            "location": f"{geo.get('name', 'Unknown')}, {geo.get('admin1', '')}".rstrip(", "),
+            "condition": self.wmo_conditions.get(code, "Unknown"),
+            "temperature_c": round(float(temp_c), 1),
+            "temperature_f": round(float(temp_c) * 9 / 5 + 32, 1),
+            "humidity": int(round(float(block.get("relative_humidity_2m") or 0))),
+            "wind_speed_kmh": round(float(block.get("wind_speed_10m") or 0), 1),
+            "wind_direction": direction,
+            "precipitation_mm": round(float(block.get("precipitation") or 0), 1),
+            "data_source": "live_api",
+            "observed_at": block.get("time"),
+            "timestamp": datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
+        }
+
+        dates = daily.get("time") or []
+        forecast_days: List[Dict[str, Any]] = []
+        for index, date in enumerate(dates):
+            forecast_days.append({
+                "date": date,
+                "condition": self.wmo_conditions.get(_series_value(daily, "weather_code", index), "Unknown"),
+                "temp_c_max": round(float(_series_value(daily, "temperature_2m_max", index, 0.0) or 0), 1),
+                "temp_c_min": round(float(_series_value(daily, "temperature_2m_min", index, 0.0) or 0), 1),
+                "humidity": int(round(float(_series_value(daily, "relative_humidity_2m_mean", index, 0) or 0))),
+                "wind_speed_kmh": round(float(_series_value(daily, "wind_speed_10m_max", index, 0) or 0), 1),
+                "precipitation_chance": int(round(float(_series_value(daily, "precipitation_probability_max", index, 0) or 0))),
+                "precipitation_mm": round(float(_series_value(daily, "precipitation_sum", index, 0) or 0), 1),
+            })
+
+        return {
+            "current": current,
+            "forecast_days": forecast_days,
+            "data_source": "live_api",
+            "timestamp": datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
+        }
+
+    def _payload_for(self, location: str, days: int = 7) -> Dict[str, Any]:
+        """Live payload when available, otherwise one cached synthetic payload.
+
+        Caching the fallback as well keeps current conditions and the forecast
+        consistent with each other instead of regenerating random values on
+        every request.
+        """
+        key = self._get_cache_key(location)
+        cached = self._cache_get(key)
+        if cached and len(cached.get("forecast_days") or []) >= days:
+            return cached
+
+        if self.use_live_data:
+            live = self._fetch_open_meteo(location, max(days, 7))
+            if live:
+                self._cache_set(key, live)
+                return live
+
+        synthetic = {
+            "current": self._generate_synthetic_weather(location),
+            "forecast_days": self._generate_synthetic_forecast(location, max(days, 7))["forecast_days"],
+            "data_source": "synthetic",
+        }
+        self._cache_set(key, synthetic, ttl=SYNTHETIC_CACHE_TTL)
+        return synthetic
     
+
     def _generate_synthetic_weather(self, location: str) -> Dict[str, Any]:
         """Generate synthetic weather data with realistic patterns."""
         # Generate temperature based on time of day and season
@@ -382,27 +462,10 @@ class WeatherModel:
             dict: Weather data
         """
         try:
-            # Check cache first
-            if self._is_cache_valid(location):
-                return self.weather_cache[self._get_cache_key(location)]
-            
-            # Try to get live data if enabled
-            if self.use_live_data and self.api_key:
-                api_data = self._try_fetch_live_data(location)
-                if api_data:
-                    weather_data = self._parse_current_api_response(api_data)
-                    if weather_data:
-                        # Update cache
-                        self.weather_cache[self._get_cache_key(location)] = weather_data
-                        self.cache_timestamp = datetime.now()
-                        return weather_data
-            
-            # Fallback to synthetic data
-            weather_data = self._generate_synthetic_weather(location)
-            self.weather_cache[self._get_cache_key(location)] = weather_data
-            self.cache_timestamp = datetime.now()
-            return weather_data
-            
+            # Current conditions do not need a full week of forecast, and asking
+            # for one only made shorter live payloads refetch on every call.
+            payload = self._payload_for(location, days=1)
+            return dict(payload["current"])
         except Exception as e:
             logger.error(f"Error getting weather data for {location}: {str(e)}")
             raise
@@ -419,45 +482,17 @@ class WeatherModel:
             dict: Forecast data
         """
         try:
-            # Validate days parameter
             days = min(max(1, days), 7)  # Limit to 1-7 days
-            
-            # Check cache first
-            cache_key = self._get_cache_key(location, forecast=True)
-            if self._is_cache_valid(location, forecast=True):
-                cached_data = self.weather_cache[cache_key]
-                if len(cached_data['forecast_days']) >= days:
-                    cached_data['forecast_days'] = cached_data['forecast_days'][:days]
-                    return {'forecast_data': cached_data}
-            
-            # Try to get live data if enabled
-            if self.use_live_data and self.api_key:
-                api_data = self._try_fetch_live_data(location, forecast=True)
-                if api_data:
-                    forecast_data = self._parse_forecast_api_response(api_data)
-                    if forecast_data:
-                        # Ensure we have exactly the requested number of days
-                        if len(forecast_data['forecast_days']) > days:
-                            forecast_data['forecast_days'] = forecast_data['forecast_days'][:days]
-                        elif len(forecast_data['forecast_days']) < days:
-                            # Generate additional synthetic days if needed
-                            while len(forecast_data['forecast_days']) < days:
-                                last_day = forecast_data['forecast_days'][-1]
-                                next_date = (datetime.strptime(last_day['date'], '%Y-%m-%d') + timedelta(days=1)).strftime('%Y-%m-%d')
-                                forecast_data['forecast_days'].append(self._generate_synthetic_forecast(location, 1)['forecast_days'][0])
-                                forecast_data['forecast_days'][-1]['date'] = next_date
-                        
-                        # Update cache
-                        self.weather_cache[cache_key] = forecast_data
-                        self.cache_timestamp = datetime.now()
-                        return {'forecast_data': forecast_data}
-            
-            # Fallback to synthetic data
-            forecast_data = self._generate_synthetic_forecast(location, days)
-            self.weather_cache[cache_key] = forecast_data
-            self.cache_timestamp = datetime.now()
-            return {'forecast_data': forecast_data}
-            
+            payload = self._payload_for(location, days=days)
+            forecast_days = [dict(day) for day in (payload.get("forecast_days") or [])[:days]]
+            return {
+                "forecast_data": {
+                    "location": self._normalize_location(location),
+                    "forecast_days": forecast_days,
+                    "data_source": payload.get("data_source", "synthetic"),
+                    "timestamp": datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
+                }
+            }
         except Exception as e:
             logger.error(f"Error getting forecast data for {location}: {str(e)}")
             raise
@@ -711,7 +746,32 @@ class WeatherModel:
         
         return weather_data
 
-    def _extract_location_from_query(self, query: str) -> str:
+    #: Words that describe the time or the weather, never a place. The old
+    #: patterns turned "will it rain tomorrow" into the place "tomorrow".
+    _LOCATION_STOPWORDS = frozenset({
+        "weather", "forecast", "temperature", "temp", "rain", "rains",
+        "raining", "rainfall", "humidity", "wind", "climate", "today",
+        "tomorrow", "tonight", "yesterday", "now", "week", "weekly",
+        "next", "this", "coming", "day", "days", "the", "a", "an",
+        "is", "are", "will", "it", "be", "there", "like", "how", "what",
+        "whats", "tell", "me", "about", "please", "current", "in", "at",
+        "for", "near", "of", "and", "to", "do", "does", "i", "my", "we",
+        "our",
+    })
+
+    @classmethod
+    def _clean_location(cls, candidate: str) -> str:
+        """Drop leading/trailing time and weather words from a candidate."""
+        words = [word for word in re.split(r"[\s,]+", str(candidate or "")) if word]
+        def removable(word: str) -> bool:
+            return word.lower() in cls._LOCATION_STOPWORDS or word.isdigit()
+        while words and removable(words[0]):
+            words.pop(0)
+        while words and removable(words[-1]):
+            words.pop()
+        return " ".join(words).strip(" ,")
+
+    def _extract_location_from_query(self, query: str, default_location: Optional[str] = None) -> str:
         """
         Extract location from query string.
         
@@ -724,26 +784,28 @@ class WeatherModel:
         try:
             # Common patterns for location in weather queries
             patterns = [
-                r'(?:in|at|for|near)\s+([A-Za-z\s,]+?)(?:\s+(?:weather|temperature|forecast|rain|humidity)|$)',
-                r'([A-Za-z\s,]+?)(?:\s+(?:weather|temperature|forecast|rain|humidity))',
-                r'weather\s+(?:in|at|for|near)\s+([A-Za-z\s,]+)',
-                r'weather\s+of\s+([A-Za-z\s,]+)',
-                r'weather\s+(?:like|is)\s+(?:in|at|for|near)\s+([A-Za-z\s,]+)',
-                r'what\'s\s+(?:the\s+)?weather\s+(?:like\s+)?(?:in|at|for|near)\s+([A-Za-z\s,]+)',
-                r'how\'s\s+(?:the\s+)?weather\s+(?:like\s+)?(?:in|at|for|near)\s+([A-Za-z\s,]+)'
+                r'\b(?:in|at|for|near)\s+([A-Za-z][A-Za-z\s,]*?)(?:\s+(?:weather|temperature|forecast|rain|humidity)\b|$)',
+                r'\b([A-Za-z][A-Za-z\s,]*?)\s+(?:weather|temperature|forecast|rain|humidity)\b',
+                r'\bweather\s+(?:in|at|for|near)\s+([A-Za-z][A-Za-z\s,]*)',
+                r'\bweather\s+of\s+([A-Za-z][A-Za-z\s,]*)',
+                r'\bweather\s+(?:like|is)\s+(?:in|at|for|near)\s+([A-Za-z][A-Za-z\s,]*)',
+                r'what\'s\s+(?:the\s+)?weather\s+(?:like\s+)?(?:in|at|for|near)\s+([A-Za-z][A-Za-z\s,]*)',
+                r'how\'s\s+(?:the\s+)?weather\s+(?:like\s+)?(?:in|at|for|near)\s+([A-Za-z][A-Za-z\s,]*)'
             ]
             
             for pattern in patterns:
                 match = re.search(pattern, query, re.IGNORECASE)
                 if match:
-                    location = match.group(1).strip()
+                    location = self._clean_location(match.group(1))
+                    if not location:
+                        break
                     return self._normalize_location(location)
             
-            return "New Delhi, India"  # Default location
+            return default_location or "New Delhi, India"  # Default location
             
         except Exception as e:
             logger.error(f"Error extracting location from query: {str(e)}")
-            return "New Delhi, India"  # Default location on error
+            return default_location or "New Delhi, India"  # Default location on error
 
 
 def main():

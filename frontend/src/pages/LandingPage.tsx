@@ -1,13 +1,7 @@
 // src/pages/LandingPage.tsx
-import { useRef, useEffect, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
-import {
-  motion,
-  useInView,
-  AnimatePresence,
-  useScroll,
-  useTransform,
-} from 'framer-motion';
+import { useRef, type ReactNode } from "react";
+import { Link, useNavigate } from "react-router-dom";
+import { motion, useInView, type Variants } from "framer-motion";
 import {
   Robot,
   Scan,
@@ -15,927 +9,540 @@ import {
   ChartLine,
   Leaf as Plant,
   Bank,
-  ArrowRight,
-  CheckCircle,
-  Star,
-  WhatsappLogo,
-  TwitterLogo,
-  InstagramLogo,
-} from 'phosphor-react';
+} from "phosphor-react";
 
-// ─── Types ────────────────────────────────────────────────────────────────────
+// ─── Motion ───────────────────────────────────────────────────────────────────
 
-interface FeatureCardProps {
-  icon: React.ReactNode;
-  title: string;
-  description: string;
-  color: string;
-  delay: number;
-}
-
-interface StatItemProps {
-  value: string;
-  label: string;
-  suffix?: string;
-}
-
-interface TestimonialCardProps {
-  initials: string;
-  color: string;
-  quote: string;
-  translation: string;
-  name: string;
-  location: string;
-  crop: string;
-  rating: number;
-  delay: number;
-}
-
-interface StepProps {
-  number: number;
-  title: string;
-  description: string;
-  delay: number;
-  isLast?: boolean;
-}
-
-// ─── Animation Variants ────────────────────────────────────────────────────────
-
-const fadeUp = {
-  hidden: { opacity: 0, y: 40 },
-  visible: (delay: number = 0) => ({
+const rise: Variants = {
+  hidden: { opacity: 0, y: 14 },
+  visible: (i = 0) => ({
     opacity: 1,
     y: 0,
-    transition: { duration: 0.6, delay },
+    transition: { duration: 0.5, delay: i * 0.07, ease: "easeOut" },
   }),
 };
 
-const fadeIn = {
-  hidden: { opacity: 0 },
-  visible: (delay: number = 0) => ({
-    opacity: 1,
-    transition: { duration: 0.5, delay },
-  }),
+const sectionReveal: Variants = {
+  hidden: { opacity: 0, y: 18 },
+  visible: { opacity: 1, y: 0, transition: { duration: 0.55 } },
 };
 
-const scaleIn = {
-  hidden: { opacity: 0, scale: 0.85 },
-  visible: (delay: number = 0) => ({
-    opacity: 1,
-    scale: 1,
-    transition: { duration: 0.5, delay },
-  }),
-};
-
-// ─── Count-Up Hook ────────────────────────────────────────────────────────────
-
-function useCountUp(target: number, duration: number = 2000, active: boolean = false) {
-  const [count, setCount] = useState(0);
-
-  useEffect(() => {
-    if (!active) return;
-    const start = performance.now();
-    const step = (now: number) => {
-      const elapsed = now - start;
-      const progress = Math.min(elapsed / duration, 1);
-      const eased = 1 - Math.pow(1 - progress, 3);
-      setCount(Math.floor(eased * target));
-      if (progress < 1) requestAnimationFrame(step);
-    };
-    requestAnimationFrame(step);
-  }, [active, target, duration]);
-
-  return count;
-}
-
-// ─── Sub-components ────────────────────────────────────────────────────────────
-
-function FloatingBlob({ className }: { className: string }) {
-  return (
-    <motion.div
-      className={`absolute rounded-full blur-3xl pointer-events-none ${className}`}
-      animate={{
-        scale: [1, 1.15, 1],
-        x: [0, 20, 0],
-        y: [0, -15, 0],
-      }}
-      transition={{ duration: 8, repeat: Infinity }}
-    />
-  );
-}
-
-function FeatureCard({ icon, title, description, color, delay }: FeatureCardProps) {
-  return (
-    <motion.div
-      variants={scaleIn}
-      custom={delay}
-      whileHover={{ y: -6, boxShadow: '0 12px 32px 0 rgba(46, 125, 50, 0.18)' }}
-      className="bg-white rounded-md p-6 shadow-card flex flex-col gap-4 cursor-default group"
-    >
-      <div
-        className="w-14 h-14 rounded-md flex items-center justify-center shrink-0 transition-transform duration-300 group-hover:scale-110"
-        style={{ backgroundColor: color + '20' }}
-      >
-        <span style={{ color }}>{icon}</span>
-      </div>
-      <div>
-        <h3 className="font-poppins font-semibold text-text-primary text-lg mb-1">
-          {title}
-        </h3>
-        <p className="font-noto text-text-secondary text-sm leading-relaxed">
-          {description}
-        </p>
-      </div>
-    </motion.div>
-  );
-}
-
-function StatItem({ value, label, suffix = '' }: StatItemProps) {
+function Reveal({ children }: { children: ReactNode }) {
   const ref = useRef<HTMLDivElement>(null);
-  const isInView = useInView(ref, { once: true });
-  const numericTarget = parseInt(value.replace(/\D/g, ''), 10);
-  const count = useCountUp(numericTarget, 2200, isInView);
-
-  return (
-    <div ref={ref} className="flex flex-col items-center text-center px-4">
-      <span className="font-poppins font-bold text-4xl md:text-5xl text-white">
-        {count.toLocaleString()}
-        {suffix}
-      </span>
-      <span className="font-noto text-green-200 text-sm mt-1">{label}</span>
-    </div>
-  );
-}
-
-function StepItem({ number, title, description, delay, isLast = false }: StepProps) {
-  return (
-    <div className="flex md:flex-col items-start md:items-center gap-4 md:gap-0 relative">
-      <motion.div
-        variants={scaleIn}
-        custom={delay}
-        className="flex flex-col md:flex-row items-center"
-      >
-        <div className="w-14 h-14 rounded-full bg-gradient-primary flex items-center justify-center shrink-0 shadow-card z-10">
-          <span className="font-poppins font-bold text-white text-xl">{number}</span>
-        </div>
-        {!isLast && (
-          <div className="hidden md:block h-0.5 w-32 lg:w-48 border-t-2 border-dashed border-primary-light/50 mx-2" />
-        )}
-        {!isLast && (
-          <div className="md:hidden w-0.5 h-12 border-l-2 border-dashed border-primary-light/50 ml-6" />
-        )}
-      </motion.div>
-      <motion.div variants={fadeUp} custom={delay + 0.1} className="md:mt-6 md:text-center max-w-xs">
-        <h3 className="font-poppins font-semibold text-text-primary text-lg mb-2">
-          {title}
-        </h3>
-        <p className="font-noto text-text-secondary text-sm leading-relaxed">
-          {description}
-        </p>
-      </motion.div>
-    </div>
-  );
-}
-
-function TestimonialCard({ initials, color, quote, translation, name, location, crop, rating, delay }: TestimonialCardProps) {
+  const inView = useInView(ref, { once: true, margin: "-90px" });
   return (
     <motion.div
-      variants={fadeUp}
-      custom={delay}
-      whileHover={{ y: -4 }}
-      className="bg-white rounded-md p-6 shadow-card flex flex-col gap-4"
+      ref={ref}
+      initial="hidden"
+      animate={inView ? "visible" : "hidden"}
+      variants={sectionReveal}
     >
-      <div className="flex items-center gap-3">
-        <div
-          className="w-12 h-12 rounded-full flex items-center justify-center shrink-0 font-poppins font-bold text-white text-lg"
-          style={{ backgroundColor: color }}
-        >
-          {initials}
+      {children}
+    </motion.div>
+  );
+}
+
+// ─── Small pieces ─────────────────────────────────────────────────────────────
+
+const tools = [
+  {
+    icon: <Robot size={20} weight="fill" />,
+    name: "Farm advisor",
+    line: "Ask about a crop, a pest or a dose. The answer stays short.",
+    tag: "Chat",
+  },
+  {
+    icon: <Scan size={20} weight="fill" />,
+    name: "Leaf scanner",
+    line: "Photograph a leaf. Get the disease name, a confidence score and a treatment.",
+    tag: "Camera",
+  },
+  {
+    icon: <CloudSun size={20} weight="fill" />,
+    name: "Weather outlook",
+    line: "Seven days of rain and heat, with a spray window for your block.",
+    tag: "7 days",
+  },
+  {
+    icon: <ChartLine size={20} weight="fill" />,
+    name: "Mandi prices",
+    line: "Today's rate for your crops, from named mandis. Each figure carries its date.",
+    tag: "Rates",
+  },
+  {
+    icon: <Plant size={20} weight="fill" />,
+    name: "Crop picker",
+    line: "A season pick for your soil, your water and your district.",
+    tag: "Season",
+  },
+  {
+    icon: <Bank size={20} weight="fill" />,
+    name: "Scheme finder",
+    line: "PM-KISAN, crop insurance and subsidies you can still apply for.",
+    tag: "Money",
+  },
+];
+
+const steps = [
+  {
+    n: "1",
+    title: "Tell us about your farm",
+    body: "District, soil, water and crops. Two minutes, once.",
+  },
+  {
+    n: "2",
+    title: "Ask, or scan",
+    body: "Type a question, speak it, or take a photo of a leaf.",
+  },
+  {
+    n: "3",
+    title: "Act on the answer",
+    body: "A short plan: what to do, how much, and when.",
+  },
+];
+
+const languages = [
+  { script: "English", label: "English" },
+  { script: "हिंदी", label: "Hindi" },
+  { script: "ಕನ್ನಡ", label: "Kannada" },
+  { script: "தமிழ்", label: "Tamil" },
+  { script: "తెలుగు", label: "Telugu" },
+  { script: "मराठी", label: "Marathi" },
+];
+
+const prices = [
+  { crop: "Wheat", rate: "2,180", move: "+1.2", up: true },
+  { crop: "Tomato", rate: "1,420", move: "−0.8", up: false },
+  { crop: "Onion", rate: "890", move: "+0.4", up: true },
+];
+
+// ─── Today's page panel ───────────────────────────────────────────────────────
+
+function TodayPanel() {
+  return (
+    <div className="relative">
+      <div className="bg-surface border border-ink shadow-stamp">
+        <div className="flex items-center justify-between gap-3 px-5 py-3.5 border-b border-farm-divider">
+          <div className="flex items-center gap-2.5">
+            <span className="w-11 h-11 border border-ink overflow-hidden shrink-0">
+              <img
+                src="/leaf-specimen.jpg"
+                alt="Leaf specimen"
+                className="w-full h-full object-cover"
+                loading="lazy"
+              />
+            </span>
+            <p className="font-poppins font-bold text-sm">Today in Dharwad</p>
+          </div>
+          <span className="font-noto text-xs text-text-secondary border border-farm-divider px-1.5 py-0.5">
+            Preview
+          </span>
         </div>
-        <div>
-          <p className="font-poppins font-semibold text-text-primary text-sm">{name}</p>
-          <p className="font-noto text-text-secondary text-xs">{location} · {crop}</p>
+
+        {/* Weather */}
+        <div className="px-5 py-4 border-b border-farm-divider flex items-end gap-4">
+          <span className="font-num text-5xl leading-none tracking-tight">28°</span>
+          <div className="pb-1">
+            <p className="text-sm">Partly cloudy</p>
+            <p className="text-xs text-text-secondary">Rain in 3 days · 12 mm</p>
+          </div>
+          <p className="ml-auto pb-1 text-right text-xs text-primary font-semibold">
+            Irrigate<br />Thursday
+          </p>
         </div>
-        <div className="ml-auto flex gap-0.5">
-          {Array.from({ length: rating }).map((_, i) => (
-            <Star key={i} size={14} weight="fill" className="text-accent" />
-          ))}
+
+        {/* Prices */}
+        <div className="px-5 py-4 border-b border-farm-divider">
+          <p className="text-xs text-text-secondary mb-2">
+            Reference rate, ₹ per quintal
+          </p>
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="text-left text-xs text-text-secondary">
+                <th className="font-normal pb-1.5">Crop</th>
+                <th className="font-normal pb-1.5 text-right">Today</th>
+                <th className="font-normal pb-1.5 text-right">Day</th>
+              </tr>
+            </thead>
+            <tbody>
+              {prices.map((p) => (
+                <tr key={p.crop} className="border-t border-farm-divider/70">
+                  <td className="py-1.5">{p.crop}</td>
+                  <td className="py-1.5 text-right font-num tabular-nums">
+                    {p.rate}
+                  </td>
+                  <td
+                    className={`py-1.5 text-right font-num tabular-nums ${
+                      p.up ? "text-farm-success" : "text-farm-error"
+                    }`}
+                  >
+                    {p.move}%
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+
+        {/* Scan result */}
+        <div className="px-5 py-4">
+          <div className="flex items-baseline justify-between">
+            <p className="font-poppins font-semibold text-sm">Early blight</p>
+            <p className="font-num text-sm tabular-nums">92%</p>
+          </div>
+          <p className="text-xs text-text-secondary mt-1 leading-relaxed">
+            Remove the lower leaves. Spray mancozeb 2 g per litre.
+          </p>
         </div>
       </div>
-      <blockquote>
-        <p className="font-noto text-text-primary text-sm leading-relaxed italic">"{quote}"</p>
-        {translation && (
-          <p className="font-noto text-text-secondary text-xs mt-2 leading-relaxed">
-            "{translation}"
-          </p>
-        )}
-      </blockquote>
-    </motion.div>
+
+      <p className="mt-3 text-xs text-text-secondary leading-relaxed max-w-xs">
+        A preview. In the app, every figure shows its source and the time it
+        was read.
+      </p>
+    </div>
   );
 }
 
-// ─── Mock Dashboard Mockup Card ────────────────────────────────────────────────
-
-function DashboardMockup() {
-  return (
-    <motion.div
-      initial={{ opacity: 0, y: 30, rotateY: -8 }}
-      animate={{ opacity: 1, y: 0, rotateY: 0 }}
-      transition={{ duration: 0.9, delay: 0.4 }}
-      className="relative perspective-1000"
-      style={{ perspective: '1000px' }}
-    >
-      <motion.div
-        animate={{ y: [0, -8, 0] }}
-        transition={{ duration: 4, repeat: Infinity }}
-        className="bg-white/10 backdrop-blur-sm border border-white/20 rounded-2xl p-4 shadow-2xl max-w-sm mx-auto"
-      >
-        {/* App top bar */}
-        <div className="flex items-center gap-2 mb-4">
-          <div className="w-8 h-8 rounded-full bg-accent flex items-center justify-center">
-            <Plant size={16} weight="fill" className="text-white" />
-          </div>
-          <span className="font-poppins font-semibold text-white text-sm">FarmGenius</span>
-          <div className="ml-auto flex gap-1.5">
-            <div className="w-2 h-2 rounded-full bg-red-400" />
-            <div className="w-2 h-2 rounded-full bg-yellow-400" />
-            <div className="w-2 h-2 rounded-full bg-green-400" />
-          </div>
-        </div>
-
-        {/* Weather strip */}
-        <div className="bg-white/10 rounded-xl p-3 mb-3 flex items-center gap-3">
-          <CloudSun size={28} weight="fill" className="text-accent shrink-0" />
-          <div>
-            <p className="font-poppins font-bold text-white text-lg">28°C</p>
-            <p className="font-noto text-white/70 text-xs">Partly cloudy · Dharwad</p>
-          </div>
-          <div className="ml-auto text-right">
-            <p className="font-noto text-white/70 text-xs">Rain in 3 days</p>
-            <p className="font-poppins font-semibold text-accent text-xs">Plan irrigation</p>
-          </div>
-        </div>
-
-        {/* Crop health row */}
-        <div className="grid grid-cols-2 gap-2 mb-3">
-          {[
-            { crop: '🌾 Wheat', status: 'Healthy', color: 'text-green-300', bar: 85 },
-            { crop: '🍅 Tomato', status: 'Check leaf', color: 'text-yellow-300', bar: 62 },
-          ].map((item) => (
-            <div key={item.crop} className="bg-white/10 rounded-xl p-3">
-              <p className="font-noto text-white text-xs mb-1">{item.crop}</p>
-              <p className={`font-poppins font-semibold text-xs ${item.color} mb-2`}>
-                {item.status}
-              </p>
-              <div className="h-1 rounded-full bg-white/20">
-                <div
-                  className="h-1 rounded-full bg-accent"
-                  style={{ width: `${item.bar}%` }}
-                />
-              </div>
-            </div>
-          ))}
-        </div>
-
-        {/* Price card */}
-        <div className="bg-white/10 rounded-xl p-3 mb-3">
-          <div className="flex justify-between items-center mb-2">
-            <span className="font-poppins text-white/80 text-xs font-medium">Mandi Prices</span>
-            <span className="font-noto text-green-300 text-xs">↑ Today</span>
-          </div>
-          <div className="flex justify-between">
-            {[
-              { name: 'Wheat', price: '₹2,180' },
-              { name: 'Tomato', price: '₹1,420' },
-              { name: 'Onion', price: '₹890' },
-            ].map((p) => (
-              <div key={p.name} className="text-center">
-                <p className="font-poppins font-bold text-white text-sm">{p.price}</p>
-                <p className="font-noto text-white/60 text-xs">{p.name}</p>
-              </div>
-            ))}
-          </div>
-        </div>
-
-        {/* AI Chat preview */}
-        <div className="bg-white/10 rounded-xl p-3">
-          <div className="flex gap-2 mb-2">
-            <div className="w-6 h-6 rounded-full bg-primary shrink-0 flex items-center justify-center">
-              <Robot size={12} weight="fill" className="text-white" />
-            </div>
-            <div className="bg-white/20 rounded-lg px-3 py-1.5 flex-1">
-              <p className="font-noto text-white text-xs">मेरी wheat पीली हो रही है?</p>
-            </div>
-          </div>
-          <div className="bg-accent/20 rounded-lg px-3 py-1.5 border border-accent/30">
-            <p className="font-noto text-white text-xs">
-              Nitrogen deficiency likely. Apply urea @ 50 kg/acre now. 🌱
-            </p>
-          </div>
-        </div>
-      </motion.div>
-
-      {/* Floating badges */}
-      <motion.div
-        animate={{ x: [0, 5, 0], y: [0, -4, 0] }}
-        transition={{ duration: 3, repeat: Infinity, delay: 0.5 }}
-        className="absolute -right-4 top-8 bg-white rounded-xl px-3 py-2 shadow-accent flex items-center gap-2"
-      >
-        <Scan size={16} className="text-primary" />
-        <span className="font-poppins font-semibold text-primary text-xs">Disease Detected!</span>
-      </motion.div>
-
-      <motion.div
-        animate={{ x: [0, -4, 0], y: [0, 5, 0] }}
-        transition={{ duration: 3.5, repeat: Infinity, delay: 1 }}
-        className="absolute -left-4 bottom-12 bg-accent rounded-xl px-3 py-2 shadow-accent flex items-center gap-2"
-      >
-        <ChartLine size={16} className="text-white" />
-        <span className="font-poppins font-semibold text-white text-xs">Price ↑ 12%</span>
-      </motion.div>
-    </motion.div>
-  );
-}
-
-// ─── Main Page ────────────────────────────────────────────────────────────────
+// ─── Page ─────────────────────────────────────────────────────────────────────
 
 export default function LandingPage() {
   const navigate = useNavigate();
-  const heroRef = useRef<HTMLDivElement>(null);
-  const featuresRef = useRef<HTMLDivElement>(null);
-  const statsRef = useRef<HTMLDivElement>(null);
-  const howRef = useRef<HTMLDivElement>(null);
-  const langRef = useRef<HTMLDivElement>(null);
-  const testimonialsRef = useRef<HTMLDivElement>(null);
-  const ctaRef = useRef<HTMLDivElement>(null);
 
-  const featuresInView = useInView(featuresRef, { once: true, margin: '-80px' });
-  const howInView = useInView(howRef, { once: true, margin: '-80px' });
-  const testimonialInView = useInView(testimonialsRef, { once: true, margin: '-80px' });
-
-  const { scrollYProgress } = useScroll({ target: heroRef });
-  const heroY = useTransform(scrollYProgress, [0, 1], [0, 120]);
-  const heroOpacity = useTransform(scrollYProgress, [0, 0.6], [1, 0]);
-
-  const features = [
-    {
-      icon: <Robot size={28} weight="fill" />,
-      title: 'AI Farm Advisor',
-      description: 'Ask anything about your crops in your language. Get expert advice instantly.',
-      color: '#2E7D32',
-    },
-    {
-      icon: <Scan size={28} weight="fill" />,
-      title: 'Disease Scanner',
-      description: 'Point your camera at a leaf for instant AI-powered disease diagnosis.',
-      color: '#EF6C00',
-    },
-    {
-      icon: <CloudSun size={28} weight="fill" />,
-      title: 'Weather Forecast',
-      description: '7-day forecast with farming-specific advisories for irrigation and spraying.',
-      color: '#1565C0',
-    },
-    {
-      icon: <ChartLine size={28} weight="fill" />,
-      title: 'Market Prices',
-      description: 'Live mandi prices from 500+ APMCs across India. Know when to sell.',
-      color: '#558B2F',
-    },
-    {
-      icon: <Plant size={28} weight="fill" />,
-      title: 'Crop Recommender',
-      description: 'AI picks the best crops for your soil type and current season.',
-      color: '#F9A825',
-    },
-    {
-      icon: <Bank size={28} weight="fill" />,
-      title: 'Govt Schemes',
-      description: 'Find PM-KISAN, crop insurance, subsidies and more — personalized to you.',
-      color: '#7B1FA2',
-    },
-  ];
-
-  const languages = [
-    'English', 'हिंदी', 'ಕನ್ನಡ', 'தமிழ்', 'తెలుగు', 'मराठी',
-    'ਪੰਜਾਬੀ', 'বাংলা', 'ગુજરાતી', 'ଓଡ଼ିଆ', 'മലയാളം', 'অসমীয়া',
-    'English', 'हिंदी', 'ಕನ್ನಡ', 'தமிழ்', 'తెలుగు', 'मराठी',
-    'ਪੰਜਾਬੀ', 'বাংলা', 'ગુજરાતી', 'ଓଡ଼ିଆ', 'മലയാളം', 'অসমীয়া',
-  ];
-
-  const testimonials = [
-    {
-      initials: 'RS',
-      color: '#2E7D32',
-      quote: 'मेरी गेहूं की फसल में पीलापन आ रहा था। FarmGenius ने 5 मिनट में बताया कि nitrogen की कमी है। उर्वरक डाला, 10 दिन में फसल हरी हो गई।',
-      translation:
-        'My wheat crop was turning yellow. FarmGenius told me in 5 minutes it was nitrogen deficiency. I applied fertilizer and the crop turned green in 10 days.',
-      name: 'Ramesh Singh',
-      location: 'Bareilly, UP',
-      crop: 'Wheat',
-      rating: 5,
-    },
-    {
-      initials: 'PK',
-      color: '#F57F17',
-      quote: 'ನನ್ನ ಟೊಮೇಟೊ ಗಿಡಗಳಲ್ಲಿ ರೋಗ ಬಂದಿತ್ತು. ಫೋಟೋ ತೆಗೆದು ಅಪ್ಲೋಡ್ ಮಾಡಿದೆ, ತಕ್ಷಣ ಉತ್ತರ ಬಂತು.',
-      translation:
-        'My tomato plants had a disease. I uploaded a photo and got an instant answer. Saved my entire crop!',
-      name: 'Prakash Kumar',
-      location: 'Dharwad, Karnataka',
-      crop: 'Tomato',
-      rating: 5,
-    },
-    {
-      initials: 'SB',
-      color: '#1565C0',
-      quote: 'Mandi price alert ne mujhe sahi time pe bechne mein help kiya. ₹3,000 per quintal zyada mila is baar!',
-      translation:
-        'The mandi price alert helped me sell at the right time. I got ₹3,000 per quintal more this time!',
-      name: 'Sunita Bai',
-      location: 'Nagpur, Maharashtra',
-      crop: 'Onion',
-      rating: 5,
-    },
-  ];
+  const dateline = new Date().toLocaleDateString("en-IN", {
+    weekday: "long",
+    day: "numeric",
+    month: "long",
+    year: "numeric",
+  });
 
   return (
-    <div className="min-h-screen bg-bg font-noto overflow-x-hidden">
-
-      {/* ── Navbar ─────────────────────────────────────────────────────────── */}
-      <motion.nav
-        initial={{ y: -20, opacity: 0 }}
-        animate={{ y: 0, opacity: 1 }}
-        transition={{ duration: 0.5 }}
-        className="fixed top-0 left-0 right-0 z-50 flex items-center justify-between px-4 sm:px-8 py-3 bg-primary-dark/90 backdrop-blur-md border-b border-white/10"
-      >
-        <div className="flex items-center gap-2">
-          <div className="w-9 h-9 rounded-full bg-accent flex items-center justify-center">
-            <Plant size={20} weight="fill" className="text-white" />
-          </div>
-          <span className="font-poppins font-bold text-white text-lg">FarmGenius</span>
-        </div>
-        <div className="hidden sm:flex items-center gap-6">
-          {['Features', 'How it Works', 'Languages', 'Testimonials'].map((link) => (
-            <a
-              key={link}
-              href={`#${link.toLowerCase().replace(/ /g, '-')}`}
-              className="font-noto text-white/80 text-sm hover:text-white transition-colors"
-            >
-              {link}
-            </a>
-          ))}
-        </div>
-        <div className="flex items-center gap-3">
-          <Link
-            to="/login"
-            className="font-poppins font-medium text-white/80 text-sm hover:text-white transition-colors hidden sm:block"
-          >
-            Login
-          </Link>
-          <Link
-            to="/login"
-            className="font-poppins font-semibold text-sm bg-accent text-white px-4 py-2 rounded-full hover:bg-accent-dark transition-colors shadow-accent min-h-[44px] flex items-center"
-          >
-            Get Started
-          </Link>
-        </div>
-      </motion.nav>
-
-      {/* ── Hero Section ───────────────────────────────────────────────────── */}
-      <section
-        ref={heroRef}
-        className="relative min-h-screen flex items-center overflow-hidden pt-16"
-        style={{
-          background: 'linear-gradient(135deg, #1B5E20 0%, #2E7D32 50%, #388E3C 100%)',
-        }}
-      >
-        {/* Animated blobs */}
-        <FloatingBlob className="w-96 h-96 bg-white/5 -top-24 -left-24" />
-        <FloatingBlob className="w-72 h-72 bg-accent/10 top-1/3 right-0" />
-        <FloatingBlob className="w-56 h-56 bg-white/5 bottom-0 left-1/4" />
-
-        {/* Subtle grid overlay */}
-        <div
-          className="absolute inset-0 opacity-5 pointer-events-none"
-          style={{
-            backgroundImage: 'radial-gradient(circle at 1px 1px, white 1px, transparent 0)',
-            backgroundSize: '40px 40px',
-          }}
-        />
-
-        <motion.div
-          style={{ y: heroY, opacity: heroOpacity }}
-          className="relative z-10 w-full max-w-7xl mx-auto px-4 sm:px-8 py-16 grid md:grid-cols-2 gap-12 items-center"
-        >
-          {/* Left column */}
-          <div className="flex flex-col gap-6">
-            {/* Badge */}
-            <motion.div
-              initial={{ opacity: 0, scale: 0.8 }}
-              animate={{ opacity: 1, scale: 1 }}
-              transition={{ duration: 0.5, delay: 0.1 }}
-              className="inline-flex items-center gap-2 bg-white/15 backdrop-blur-sm border border-white/25 rounded-full px-4 py-2 w-fit"
-            >
-              <span className="text-base">🌱</span>
-              <span className="font-poppins font-medium text-white text-sm">
-                Trusted by 50,000+ Farmers
-              </span>
-            </motion.div>
-
-            {/* Headline */}
-            <motion.h1
-              initial={{ opacity: 0, y: 30 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.7, delay: 0.2 }}
-              className="font-poppins font-bold text-white text-4xl sm:text-5xl lg:text-6xl leading-tight"
-            >
-              Farm Smarter with{' '}
-              <span className="text-accent">AI-Powered</span>{' '}
-              Insights
-            </motion.h1>
-
-            {/* Subtitle */}
-            <motion.p
-              initial={{ opacity: 0, y: 20 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.6, delay: 0.35 }}
-              className="font-noto text-white/80 text-base sm:text-lg leading-relaxed max-w-lg"
-            >
-              Get crop advice, disease detection, weather forecasts, and market prices — all in one place.
-              Now in <strong className="text-white">25+ Indian languages</strong>.
-            </motion.p>
-
-            {/* CTA buttons */}
-            <motion.div
-              initial={{ opacity: 0, y: 20 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.6, delay: 0.5 }}
-              className="flex flex-wrap gap-3"
-            >
-              <motion.button
-                whileHover={{ scale: 1.04, boxShadow: '0 8px 24px rgba(249, 168, 37, 0.45)' }}
-                whileTap={{ scale: 0.97 }}
-                onClick={() => navigate('/login')}
-                className="font-poppins font-bold text-white bg-accent px-7 py-3.5 rounded-full shadow-accent min-h-[52px] flex items-center gap-2 text-base transition-all"
-              >
-                Get Started Free
-                <ArrowRight size={20} weight="bold" />
-              </motion.button>
-              <motion.button
-                whileHover={{ scale: 1.04, backgroundColor: 'rgba(255,255,255,0.12)' }}
-                whileTap={{ scale: 0.97 }}
-                className="font-poppins font-semibold text-white border-2 border-white/50 px-7 py-3.5 rounded-full min-h-[52px] flex items-center gap-2 text-base transition-all"
-              >
-                ▶ Watch Demo
-              </motion.button>
-            </motion.div>
-
-            {/* Trust indicators */}
-            <motion.div
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              transition={{ duration: 0.5, delay: 0.65 }}
-              className="flex flex-wrap gap-4"
-            >
-              {['Free to use', 'No registration required', 'Works offline'].map((text) => (
-                <div key={text} className="flex items-center gap-1.5">
-                  <CheckCircle size={16} weight="fill" className="text-accent" />
-                  <span className="font-noto text-white/75 text-sm">{text}</span>
-                </div>
-              ))}
-            </motion.div>
-          </div>
-
-          {/* Right column — Dashboard Mockup */}
-          <div className="hidden md:flex justify-center items-center">
-            <DashboardMockup />
-          </div>
-        </motion.div>
-
-        {/* Scroll indicator */}
-        <motion.div
-          animate={{ y: [0, 8, 0] }}
-          transition={{ duration: 1.5, repeat: Infinity }}
-          className="absolute bottom-8 left-1/2 -translate-x-1/2 flex flex-col items-center gap-1 text-white/50"
-        >
-          <span className="font-noto text-xs">Scroll to explore</span>
-          <div className="w-5 h-8 border border-white/40 rounded-full flex justify-center pt-1">
-            <div className="w-1 h-2 bg-white/60 rounded-full" />
-          </div>
-        </motion.div>
-      </section>
-
-      {/* ── Features Section ────────────────────────────────────────────────── */}
-      <section id="features" ref={featuresRef} className="py-20 px-4 sm:px-8 max-w-7xl mx-auto">
-        <motion.div
-          initial="hidden"
-          animate={featuresInView ? 'visible' : 'hidden'}
-          variants={{ visible: { transition: { staggerChildren: 0.1 } } }}
-          className="text-center mb-14"
-        >
-          <motion.div variants={fadeUp} custom={0}>
-            <span className="font-poppins font-semibold text-primary text-sm uppercase tracking-widest">
-              Features
+    <div className="min-h-screen bg-bg text-ink font-noto">
+      {/* ── Masthead ──────────────────────────────────────────────────────── */}
+      <header className="fixed inset-x-0 top-0 z-50 bg-ink border-b-2 border-ink">
+        <nav className="max-w-7xl mx-auto px-4 sm:px-8 h-16 flex items-center justify-between gap-6">
+          <Link to="/" className="flex items-center gap-2.5">
+            <span className="w-9 h-9 rounded-sm bg-accent flex items-center justify-center">
+              <Plant size={20} weight="fill" className="text-ink" />
             </span>
-          </motion.div>
-          <motion.h2
-            variants={fadeUp}
-            custom={0.1}
-            className="font-poppins font-bold text-text-primary text-3xl sm:text-4xl mt-2 mb-4"
-          >
-            Everything a Farmer Needs
-          </motion.h2>
-          <motion.p
-            variants={fadeUp}
-            custom={0.2}
-            className="font-noto text-text-secondary text-base max-w-xl mx-auto"
-          >
-            One app. All the tools. Designed for Indian farmers working in the field.
-          </motion.p>
-        </motion.div>
+            <span className="font-poppins font-extrabold tracking-tight text-xl text-surface">
+              FarmGenius
+            </span>
+          </Link>
 
-        <motion.div
-          initial="hidden"
-          animate={featuresInView ? 'visible' : 'hidden'}
-          variants={{ visible: { transition: { staggerChildren: 0.1 } } }}
-          className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5"
-        >
-          {features.map((f, i) => (
-            <FeatureCard key={f.title} {...f} delay={i * 0.08} />
-          ))}
-        </motion.div>
-      </section>
-
-      {/* ── Stats Bar ───────────────────────────────────────────────────────── */}
-      <section
-        ref={statsRef}
-        className="py-14"
-        style={{ background: 'linear-gradient(135deg, #1B5E20 0%, #2E7D32 100%)' }}
-      >
-        <div className="max-w-5xl mx-auto px-4 sm:px-8">
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-8">
-            <StatItem value="50000" suffix="+" label="Farmers Empowered" />
-            <StatItem value="25" suffix="+" label="Indian Languages" />
-            <StatItem value="500" suffix="+" label="APMCs Covered" />
-            <StatItem value="22" suffix="" label="Diseases Detected" />
-          </div>
-        </div>
-      </section>
-
-      {/* ── How It Works ─────────────────────────────────────────────────────── */}
-      <section id="how-it-works" ref={howRef} className="py-20 px-4 sm:px-8 bg-surface-variant">
-        <div className="max-w-5xl mx-auto">
-          <motion.div
-            initial="hidden"
-            animate={howInView ? 'visible' : 'hidden'}
-            variants={{ visible: { transition: { staggerChildren: 0.12 } } }}
-            className="text-center mb-14"
-          >
-            <motion.span variants={fadeUp} custom={0} className="font-poppins font-semibold text-primary text-sm uppercase tracking-widest">
-              Simple Steps
-            </motion.span>
-            <motion.h2
-              variants={fadeUp}
-              custom={0.1}
-              className="font-poppins font-bold text-text-primary text-3xl sm:text-4xl mt-2"
-            >
-              How It Works
-            </motion.h2>
-          </motion.div>
-
-          <motion.div
-            initial="hidden"
-            animate={howInView ? 'visible' : 'hidden'}
-            variants={{ visible: { transition: { staggerChildren: 0.15 } } }}
-            className="flex flex-col md:flex-row gap-6 md:gap-0 md:items-start justify-between"
-          >
-            <StepItem
-              number={1}
-              title="Tell Us About Your Farm"
-              description="Share your location, crops grown, and soil type. Takes less than 2 minutes."
-              delay={0}
-            />
-            <StepItem
-              number={2}
-              title="Ask or Scan"
-              description="Ask a question in your language, or take a photo of a diseased leaf."
-              delay={0.15}
-            />
-            <StepItem
-              number={3}
-              title="Get Instant Answers"
-              description="Receive AI-powered advice, disease diagnosis, and treatment plans immediately."
-              delay={0.3}
-              isLast
-            />
-          </motion.div>
-        </div>
-      </section>
-
-      {/* ── Language Section ─────────────────────────────────────────────────── */}
-      <section id="languages" ref={langRef} className="py-16 px-4 sm:px-8 overflow-hidden">
-        <div className="max-w-5xl mx-auto text-center mb-10">
-          <span className="font-poppins font-semibold text-primary text-sm uppercase tracking-widest">
-            Multilingual
-          </span>
-          <h2 className="font-poppins font-bold text-text-primary text-3xl sm:text-4xl mt-2 mb-3">
-            Available in Your Language
-          </h2>
-          <p className="font-noto text-text-secondary">
-            Because every farmer deserves advice in the language they think in.
-          </p>
-        </div>
-
-        {/* Marquee */}
-        <div className="relative">
-          <div className="absolute left-0 top-0 bottom-0 w-16 bg-gradient-to-r from-bg to-transparent z-10 pointer-events-none" />
-          <div className="absolute right-0 top-0 bottom-0 w-16 bg-gradient-to-l from-bg to-transparent z-10 pointer-events-none" />
-          <div className="flex overflow-hidden">
-            <motion.div
-              className="flex gap-3 shrink-0"
-              animate={{ x: ['0%', '-50%'] }}
-              transition={{ duration: 30, repeat: Infinity }}
-            >
-              {languages.map((lang, i) => (
-                <div
-                  key={`${lang}-${i}`}
-                  className="shrink-0 bg-white border border-farm-divider rounded-full px-5 py-2.5 font-noto text-text-primary text-sm font-medium shadow-card hover:border-primary hover:text-primary transition-colors cursor-default whitespace-nowrap"
-                >
-                  {lang}
-                </div>
-              ))}
-            </motion.div>
-          </div>
-        </div>
-
-        {/* Second row — reverse */}
-        <div className="relative mt-3">
-          <div className="absolute left-0 top-0 bottom-0 w-16 bg-gradient-to-r from-bg to-transparent z-10 pointer-events-none" />
-          <div className="absolute right-0 top-0 bottom-0 w-16 bg-gradient-to-l from-bg to-transparent z-10 pointer-events-none" />
-          <div className="flex overflow-hidden">
-            <motion.div
-              className="flex gap-3 shrink-0"
-              animate={{ x: ['-50%', '0%'] }}
-              transition={{ duration: 28, repeat: Infinity }}
-            >
-              {[...languages].reverse().map((lang, i) => (
-                <div
-                  key={`rev-${lang}-${i}`}
-                  className="shrink-0 bg-surface-variant border border-farm-divider rounded-full px-5 py-2.5 font-noto text-text-secondary text-sm font-medium shadow-card whitespace-nowrap cursor-default"
-                >
-                  {lang}
-                </div>
-              ))}
-            </motion.div>
-          </div>
-        </div>
-      </section>
-
-      {/* ── Testimonials ─────────────────────────────────────────────────────── */}
-      <section
-        id="testimonials"
-        ref={testimonialsRef}
-        className="py-20 px-4 sm:px-8 bg-surface-variant"
-      >
-        <div className="max-w-6xl mx-auto">
-          <motion.div
-            initial="hidden"
-            animate={testimonialInView ? 'visible' : 'hidden'}
-            variants={{ visible: { transition: { staggerChildren: 0.1 } } }}
-            className="text-center mb-14"
-          >
-            <motion.span variants={fadeUp} custom={0} className="font-poppins font-semibold text-primary text-sm uppercase tracking-widest">
-              Farmer Stories
-            </motion.span>
-            <motion.h2
-              variants={fadeUp}
-              custom={0.1}
-              className="font-poppins font-bold text-text-primary text-3xl sm:text-4xl mt-2"
-            >
-              What Farmers Are Saying
-            </motion.h2>
-          </motion.div>
-
-          <motion.div
-            initial="hidden"
-            animate={testimonialInView ? 'visible' : 'hidden'}
-            variants={{ visible: { transition: { staggerChildren: 0.15 } } }}
-            className="grid grid-cols-1 md:grid-cols-3 gap-6"
-          >
-            {testimonials.map((t, i) => (
-              <TestimonialCard key={t.name} {...t} delay={i * 0.12} />
+          <div className="hidden md:flex items-center gap-7 text-sm text-surface/70">
+            {[
+              ["Features", "#index"],
+              ["How it works", "#how"],
+              ["Languages", "#languages"],
+            ].map(([label, href]) => (
+              <a
+                key={href}
+                href={href}
+                className="hover:text-surface transition-colors"
+              >
+                {label}
+              </a>
             ))}
-          </motion.div>
-        </div>
-      </section>
+          </div>
 
-      {/* ── CTA Section ──────────────────────────────────────────────────────── */}
-      <section
-        ref={ctaRef}
-        id="cta"
-        className="py-24 px-4 sm:px-8 text-center relative overflow-hidden"
-        style={{
-          background: 'linear-gradient(135deg, #1B5E20 0%, #2E7D32 60%, #F9A825 200%)',
-        }}
-      >
-        <FloatingBlob className="w-80 h-80 bg-white/5 -top-20 right-0" />
-        <FloatingBlob className="w-56 h-56 bg-accent/10 bottom-0 left-10" />
+          <div className="flex items-center gap-4">
+            <Link
+              to="/login"
+              className="text-sm font-semibold text-surface/80 hover:text-surface transition-colors"
+            >
+              Log in
+            </Link>
+            <Link
+              to="/login"
+              className="h-10 px-4 inline-flex items-center bg-accent text-ink text-sm font-poppins font-bold border border-accent-dark shadow-[0_2px_0_0_#C4800D] hover:bg-accent-dark hover:text-surface transition-colors"
+            >
+              Get started
+            </Link>
+          </div>
+        </nav>
+      </header>
 
-        <motion.div
-          initial="hidden"
-          whileInView="visible"
-          viewport={{ once: true }}
-          variants={{ visible: { transition: { staggerChildren: 0.12 } } }}
-          className="relative z-10 max-w-3xl mx-auto"
-        >
-          <motion.h2
-            variants={fadeUp}
-            custom={0}
-            className="font-poppins font-bold text-white text-3xl sm:text-5xl mb-4 leading-tight"
-          >
-            Ready to Transform Your Farming?
-          </motion.h2>
-          <motion.p
-            variants={fadeUp}
-            custom={0.1}
-            className="font-noto text-white/80 text-base sm:text-lg mb-8"
-          >
-            Join 50,000+ farmers who are already farming smarter with FarmGenius.
-            Free forever. No credit card. No registration.
-          </motion.p>
-          <motion.button
-            variants={scaleIn}
-            custom={0.2}
-            whileHover={{ scale: 1.05, boxShadow: '0 12px 32px rgba(249, 168, 37, 0.5)' }}
-            whileTap={{ scale: 0.97 }}
-            onClick={() => navigate('/login')}
-            className="font-poppins font-bold text-primary-dark bg-accent px-10 py-4 rounded-full text-lg shadow-accent min-h-[56px] inline-flex items-center gap-3 transition-all"
-          >
-            🌱 Start for Free
-            <ArrowRight size={22} weight="bold" />
-          </motion.button>
-          <motion.p variants={fadeIn} custom={0.4} className="font-noto text-white/50 text-sm mt-6">
-            Available in Hindi · Kannada · Tamil · Telugu · Marathi · Punjabi and 20 more languages
-          </motion.p>
-        </motion.div>
-      </section>
+      <main className="pt-16">
+        {/* ── Hero ────────────────────────────────────────────────────────── */}
+        <section className="border-b border-farm-divider">
+          <div className="max-w-7xl mx-auto px-4 sm:px-8 pt-12 pb-16 lg:pt-16 lg:pb-20 grid lg:grid-cols-12 gap-12 lg:gap-16">
+            <div className="lg:col-span-7">
+              <motion.div
+                initial="hidden"
+                animate="visible"
+                custom={0}
+                variants={rise}
+                className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-text-secondary border-t-2 border-ink pt-3 max-w-md"
+              >
+                <span>{dateline}</span>
+                <span className="w-px h-3 bg-farm-divider" aria-hidden="true" />
+                <span>Rabi season</span>
+                <span className="w-px h-3 bg-farm-divider" aria-hidden="true" />
+                <span>Six languages</span>
+              </motion.div>
 
-      {/* ── Footer ───────────────────────────────────────────────────────────── */}
-      <footer className="bg-primary-dark py-16 px-4 sm:px-8">
-        <div className="max-w-7xl mx-auto">
-          <div className="grid grid-cols-2 md:grid-cols-5 gap-10 mb-12">
-            {/* Brand */}
-            <div className="col-span-2 md:col-span-1">
-              <div className="flex items-center gap-2 mb-4">
-                <div className="w-9 h-9 rounded-full bg-accent flex items-center justify-center">
-                  <Plant size={20} weight="fill" className="text-white" />
-                </div>
-                <span className="font-poppins font-bold text-white text-lg">FarmGenius</span>
-              </div>
-              <p className="font-noto text-white/50 text-sm leading-relaxed mb-4">
-                Empowering Indian farmers with AI-powered insights for a better harvest.
-              </p>
-              <div className="flex gap-3">
-                {[WhatsappLogo, TwitterLogo, InstagramLogo].map((Icon, i) => (
-                  <motion.button
-                    key={i}
-                    whileHover={{ scale: 1.15, color: '#F9A825' }}
-                    className="text-white/50 transition-colors"
-                  >
-                    <Icon size={22} weight="fill" />
-                  </motion.button>
-                ))}
-              </div>
+              <motion.h1
+                initial="hidden"
+                animate="visible"
+                custom={1}
+                variants={rise}
+                className="mt-7 text-[2.6rem] leading-[1.02] sm:text-6xl lg:text-7xl font-extrabold tracking-[-0.03em]"
+              >
+                The whole farm,
+                <br />
+                on one page.
+              </motion.h1>
+
+              <motion.p
+                initial="hidden"
+                animate="visible"
+                custom={2}
+                variants={rise}
+                className="mt-6 text-base sm:text-lg text-text-secondary leading-relaxed max-w-xl"
+              >
+                Ask a question in your language, scan a leaf, read today&apos;s
+                mandi rate, or check the rain ahead. Six tools for small farms,
+                built to be read in the field.
+              </motion.p>
+
+              <motion.div
+                initial="hidden"
+                animate="visible"
+                custom={3}
+                variants={rise}
+                className="mt-8 flex flex-wrap items-center gap-5"
+              >
+                <button
+                  type="button"
+                  onClick={() => navigate("/login")}
+                  className="h-[52px] px-7 bg-ink text-surface font-poppins font-bold border border-ink shadow-[0_3px_0_0_#E9A11B] hover:bg-primary-dark active:translate-y-px transition-colors"
+                >
+                  Start free
+                </button>
+                <a
+                  href="#how"
+                  className="font-poppins font-semibold text-primary underline decoration-2 underline-offset-[6px] hover:text-primary-dark"
+                >
+                  See how it works
+                </a>
+              </motion.div>
+
+              <motion.p
+                initial="hidden"
+                animate="visible"
+                custom={4}
+                variants={rise}
+                className="mt-8 text-sm text-text-secondary max-w-md leading-relaxed"
+              >
+                No card, no ads. Every figure is marked live, estimated or
+                sample, so you always know what you are reading.
+              </motion.p>
             </div>
 
-            {/* Links */}
+            <motion.div
+              initial="hidden"
+              animate="visible"
+              custom={2}
+              variants={rise}
+              className="lg:col-span-5"
+            >
+              <TodayPanel />
+            </motion.div>
+          </div>
+        </section>
+
+        {/* ── Index of tools ──────────────────────────────────────────────── */}
+        <section id="index" className="border-b border-farm-divider">
+          <div className="max-w-7xl mx-auto px-4 sm:px-8 py-16 lg:py-20">
+            <Reveal>
+              <div className="flex flex-col md:flex-row md:items-end md:justify-between gap-4 mb-8">
+                <h2 className="text-3xl sm:text-4xl font-extrabold tracking-[-0.02em] max-w-lg">
+                  Six tools, one account
+                </h2>
+                <p className="text-sm text-text-secondary max-w-sm leading-relaxed">
+                  Each one answers a question a farmer asks in the field. None
+                  of them needs a manual.
+                </p>
+              </div>
+            </Reveal>
+
+            <Reveal>
+              <ol className="border-t-2 border-ink">
+                {tools.map((tool, i) => (
+                  <li key={tool.name}>
+                    <div className="group flex items-center gap-4 sm:gap-6 py-5 border-b border-farm-divider hover:bg-surface transition-colors">
+                      <span className="font-num text-sm text-text-secondary tabular-nums w-6 shrink-0">
+                        {String(i + 1).padStart(2, "0")}
+                      </span>
+                      <span className="w-9 h-9 shrink-0 flex items-center justify-center border border-farm-divider text-primary group-hover:border-primary transition-colors">
+                        {tool.icon}
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <h3 className="font-poppins font-bold text-base sm:text-lg">
+                          {tool.name}
+                        </h3>
+                        <p className="text-sm text-text-secondary leading-relaxed mt-0.5">
+                          {tool.line}
+                        </p>
+                      </div>
+                      <span className="hidden sm:block shrink-0 text-xs text-text-secondary border border-farm-divider px-2 py-1 group-hover:border-ink transition-colors">
+                        {tool.tag}
+                      </span>
+                    </div>
+                  </li>
+                ))}
+              </ol>
+            </Reveal>
+          </div>
+        </section>
+
+        {/* ── How it works ────────────────────────────────────────────────── */}
+        <section id="how" className="bg-surface-variant border-b border-farm-divider">
+          <div className="max-w-7xl mx-auto px-4 sm:px-8 py-16 lg:py-20">
+            <Reveal>
+              <h2 className="text-3xl sm:text-4xl font-extrabold tracking-[-0.02em] max-w-xl">
+                Set up once. Then just ask.
+              </h2>
+            </Reveal>
+
+            <Reveal>
+              <div className="mt-10 grid md:grid-cols-3 gap-8 md:gap-10">
+                {steps.map((step) => (
+                  <div key={step.n} className="border-t-2 border-ink pt-4">
+                    <span className="font-num text-2xl tabular-nums text-primary">
+                      {step.n}
+                    </span>
+                    <h3 className="font-poppins font-bold text-lg mt-2">
+                      {step.title}
+                    </h3>
+                    <p className="text-sm text-text-secondary leading-relaxed mt-1.5 max-w-xs">
+                      {step.body}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            </Reveal>
+          </div>
+        </section>
+
+        {/* ── Languages ───────────────────────────────────────────────────── */}
+        <section id="languages" className="border-b border-farm-divider">
+          <div className="max-w-7xl mx-auto px-4 sm:px-8 py-16 lg:py-20">
+            <Reveal>
+              <div className="max-w-2xl">
+                <h2 className="text-3xl sm:text-4xl font-extrabold tracking-[-0.02em]">
+                  Six languages, the same answer
+                </h2>
+                <p className="mt-4 text-text-secondary leading-relaxed">
+                  Advice arrives in the language you think in. Switch at any
+                  time, from the menu.
+                </p>
+              </div>
+            </Reveal>
+
+            <Reveal>
+              <ul className="mt-10 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 border-t border-l border-farm-divider">
+                {languages.map((lang) => (
+                  <li
+                    key={lang.label}
+                    className="border-r border-b border-farm-divider px-4 py-6 flex flex-col gap-1.5"
+                  >
+                    <span className="font-num text-2xl leading-none">
+                      {lang.script}
+                    </span>
+                    {lang.label !== lang.script && (
+                      <span className="text-xs text-text-secondary">
+                        {lang.label}
+                      </span>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            </Reveal>
+          </div>
+        </section>
+
+        {/* ── Open the page ───────────────────────────────────────────────── */}
+        <section id="start" className="border-b border-farm-divider">
+          <div className="max-w-7xl mx-auto px-4 sm:px-8 py-16 lg:py-20">
+            <Reveal>
+              <div className="relative bg-surface border-2 border-ink shadow-stamp px-6 py-8 sm:px-10 sm:py-10 flex flex-col md:flex-row md:items-center gap-8">
+                <span className="absolute -top-3 -right-3 bg-accent text-ink font-poppins font-extrabold text-xs px-3 py-1.5 border-2 border-ink rotate-3 shadow-stamp">
+                  Free
+                </span>
+                <div className="flex-1">
+                  <h2 className="text-3xl sm:text-4xl font-extrabold tracking-[-0.02em]">
+                    Open today&apos;s page
+                  </h2>
+                  <p className="mt-3 text-text-secondary leading-relaxed max-w-md">
+                    Free, with an email address. Your district and crops decide
+                    what the page shows first.
+                  </p>
+                </div>
+                <div className="flex flex-col gap-3 md:items-end">
+                  <button
+                    type="button"
+                    onClick={() => navigate("/login")}
+                    className="h-[52px] px-7 bg-primary text-white font-poppins font-bold border border-primary-dark shadow-[0_3px_0_0_#0E4227] hover:bg-primary-dark active:translate-y-px transition-colors"
+                  >
+                    Create an account
+                  </button>
+                  <p className="text-xs text-text-secondary md:text-right">
+                    Takes about a minute
+                  </p>
+                </div>
+              </div>
+            </Reveal>
+          </div>
+        </section>
+      </main>
+
+      {/* ── Footer ────────────────────────────────────────────────────────── */}
+      <footer className="bg-bg">
+        <div className="max-w-7xl mx-auto px-4 sm:px-8 py-12">
+          <div className="grid gap-10 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="lg:col-span-2">
+              <div className="flex items-center gap-2.5">
+                <span className="w-8 h-8 border border-ink bg-accent flex items-center justify-center">
+                  <Plant size={18} weight="fill" className="text-ink" />
+                </span>
+                <span className="font-poppins font-extrabold text-lg">
+                  FarmGenius
+                </span>
+              </div>
+              <p className="mt-4 text-sm text-text-secondary leading-relaxed max-w-xs">
+                Crop advice, leaf scans, weather, mandi prices and schemes for
+                Indian farmers, in six languages.
+              </p>
+            </div>
+
             {[
               {
-                title: 'Product',
-                links: ['AI Advisor', 'Disease Scanner', 'Market Prices', 'Weather', 'Crop Recommender'],
+                title: "Tools",
+                links: [
+                  "Farm advisor",
+                  "Leaf scanner",
+                  "Weather",
+                  "Mandi prices",
+                  "Crop picker",
+                ],
               },
               {
-                title: 'Resources',
-                links: ['Documentation', 'Farmer Guide', 'Blog', 'KVK Directory', 'API Access'],
-              },
-              {
-                title: 'Languages',
-                links: ['हिंदी', 'ಕನ್ನಡ', 'தமிழ்', 'తెలుగు', 'मराठी'],
-              },
-              {
-                title: 'Legal',
-                links: ['Privacy Policy', 'Terms of Use', 'Cookie Policy', 'Disclaimer'],
+                title: "More",
+                links: ["Scheme finder", "Farmer guide", "Privacy", "Terms"],
               },
             ].map((col) => (
               <div key={col.title}>
-                <h4 className="font-poppins font-semibold text-white text-sm mb-4">{col.title}</h4>
+                <h2 className="font-poppins font-bold text-sm mb-4">
+                  {col.title}
+                </h2>
                 <ul className="flex flex-col gap-2.5">
                   {col.links.map((link) => (
                     <li key={link}>
                       <a
                         href="#"
-                        className="font-noto text-white/50 text-sm hover:text-white transition-colors"
+                        className="text-sm text-text-secondary hover:text-primary transition-colors"
                       >
                         {link}
                       </a>
@@ -946,13 +553,15 @@ export default function LandingPage() {
             ))}
           </div>
 
-          <div className="border-t border-white/10 pt-8 flex flex-col sm:flex-row items-center justify-between gap-4">
-            <p className="font-noto text-white/40 text-sm text-center sm:text-left">
-              © 2026 FarmGenius. Made with ❤️ for Indian Farmers. All rights reserved.
+          <div className="mt-10 pt-5 border-t border-farm-divider flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <p className="text-xs text-text-secondary">
+              © 2026 FarmGenius. Built for small farms in India.
             </p>
             <div className="flex items-center gap-2">
-              <div className="w-2 h-2 rounded-full bg-green-400 animate-pulse" />
-              <span className="font-noto text-white/40 text-sm">All systems operational</span>
+              <span className="w-2 h-2 rounded-full bg-farm-success" />
+              <span className="text-xs text-text-secondary">
+                All systems running
+              </span>
             </div>
           </div>
         </div>

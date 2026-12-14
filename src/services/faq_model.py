@@ -30,7 +30,14 @@ class FAQModel:
         """
         self.embedding_model = embedding_model
         self.faq_data = faq_data
-        self.lemmatizer = WordNetLemmatizer()
+        try:
+            self.lemmatizer = WordNetLemmatizer()
+            # Touch the resource once so a missing corpus is detected here,
+            # not deep inside a request.
+            self.lemmatizer.lemmatize('test')
+        except Exception:  # noqa: BLE001 - NLTK corpus may be absent
+            logger.warning("WordNet corpus unavailable; FAQ lemmatization disabled")
+            self.lemmatizer = None
         
         # Load data if not provided
         if self.faq_data is None:
@@ -96,7 +103,8 @@ class FAQModel:
         tokens = word_tokenize(query)
         
         # Lemmatize
-        tokens = [self.lemmatizer.lemmatize(token) for token in tokens]
+        if self.lemmatizer is not None:
+            tokens = [self.lemmatizer.lemmatize(token) for token in tokens]
         
         return ' '.join(tokens)
     

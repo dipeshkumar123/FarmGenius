@@ -57,7 +57,7 @@ function getColorClasses(score: number): {
     return {
       fill: 'bg-farm-success',
       text: 'text-farm-success',
-      bg: 'bg-green-100',
+      bg: 'bg-primary/10',
       levelLabel: 'High',
       dotColor: 'bg-farm-success',
     };
@@ -65,8 +65,8 @@ function getColorClasses(score: number): {
   if (score >= 0.65) {
     return {
       fill: 'bg-accent',
-      text: 'text-amber-600',
-      bg: 'bg-amber-100',
+      text: 'text-accent-dark',
+      bg: 'bg-accent/20',
       levelLabel: 'Medium',
       dotColor: 'bg-accent',
     };
@@ -74,7 +74,7 @@ function getColorClasses(score: number): {
   return {
     fill: 'bg-farm-error',
     text: 'text-farm-error',
-    bg: 'bg-red-100',
+    bg: 'bg-farm-error/10',
     levelLabel: 'Low',
     dotColor: 'bg-farm-error',
   };

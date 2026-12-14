@@ -1,137 +1,90 @@
-import uvicorn
+"""FarmGenius API application (spec v3.0).
+
+API-only: this process never serves HTML/JS. The React SPA is deployed
+separately and reaches this API through ``VITE_API_URL``.
+
+Wiring lives here and nowhere else:
+
+- settings come from ``src.core.config`` (fail fast in production),
+- ``X-Request-ID`` / security headers / rate limiting are applied as
+  middleware,
+- every non-2xx response uses the documented ``{"error": {...}}`` envelope.
+"""
+
+from __future__ import annotations
+
 import logging
-import os
-from pathlib import Path
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, HTTPException, Request
+
+from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, FileResponse
-from fastapi.staticfiles import StaticFiles
-from dotenv import load_dotenv
-from datetime import datetime
 
-# Load environment variables
-load_dotenv()
-
-from src.routes import router
+from src.core.config import API_VERSION, configure_logging, get_settings
+from src.core.errors import register_exception_handlers
+from src.core.middleware import RequestIDMiddleware, SecurityHeadersMiddleware
+from src.core.rate_limit import RateLimitMiddleware
 from src.db.connection import init_db
+from src.routes import router
 
-# Configure logging
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
-)
+configure_logging()
 logger = logging.getLogger(__name__)
 
+settings = get_settings()
 
-# Lifespan: runs once on startup (init DB tables)
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    logger.info("Initializing database tables...")
-    init_db()
+    """Prepare local/dev schema. Production schema is owned by Alembic."""
+    if not settings.is_production:
+        logger.info("Initializing database tables (development mode)...")
+        init_db()
+    else:
+        logger.info("Production mode: expecting schema from `alembic upgrade head`")
     yield
 
 
-# Create the FastAPI app
+docs_enabled = settings.docs_enabled
+
 app = FastAPI(
     title="FarmGenius API",
-    description="""
-    ## Agricultural Support API
-    
-    This API provides a comprehensive suite of tools for farmers, including:
-    
-    ### Categories
-    
-    * **Chat**: Natural language interface for agricultural queries
-    * **Crops**: Crop recommendation based on soil parameters
-    * **Weather**: Current conditions, forecasts, and crop-specific advice
-    * **Prices**: Commodity price information and trends
-    * **Diseases**: Plant disease identification from images
-    * **Users**: User profile management and history
-    * **Alerts**: Price and weather alert configuration
-    * **Language**: Language detection and translation support
-    * **System**: System health and status
-    
-    The API supports image-based disease detection for Cashew, Cassava, Maize, and Tomato
-    with detailed identification including disease type, severity, symptoms, and treatments.
-    """,
-    version="2.0.0",
-    docs_url="/docs",
-    redoc_url="/redoc",
-    openapi_url="/openapi.json",
+    description=(
+        "Agricultural support API: chat, crop recommendations, disease "
+        "detection, weather, mandi prices, schemes, languages and accounts."
+    ),
+    version=API_VERSION,
+    docs_url="/docs" if docs_enabled else None,
+    redoc_url="/redoc" if docs_enabled else None,
+    openapi_url="/openapi.json" if docs_enabled else None,
     lifespan=lifespan,
 )
 
-# Add CORS middleware
+# CORS: exact allow-list only (no wildcard/regex origins).
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # In production, replace with specific origins
+    allow_origins=list(settings.cors_origins),
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["X-Request-ID"],
 )
 
-# Include the router with non-redundant tags
-app.include_router(
-    router,
-    prefix="/api"
-)
+# Added last == outermost. RequestID runs first so every response (including
+# rate-limit rejections) carries a correlatable id.
+app.add_middleware(SecurityHeadersMiddleware)
+app.add_middleware(RateLimitMiddleware)
+app.add_middleware(RequestIDMiddleware)
 
-# ---------------------------------------------------------------------------
-# Frontend serving — supports both dev (frontend/) and deploy (public/)
-# ---------------------------------------------------------------------------
-_project_root = Path(__file__).resolve().parent.parent
-_frontend_dir = _project_root / "public"
-if not _frontend_dir.exists():
-    _frontend_dir = _project_root / "frontend"
+register_exception_handlers(app)
 
-@app.get("/", tags=["System"])
+app.include_router(router, prefix="/api")
+
+
+@app.get("/", include_in_schema=False)
 async def root():
-    """Serve the frontend SPA."""
-    index_file = _frontend_dir / "index.html"
-    if index_file.exists():
-        return FileResponse(index_file)
+    """Small service descriptor; this API does not serve the SPA."""
     return {
-        "status": "running",
-        "version": "2.0.0",
-        "timestamp": datetime.now().isoformat(),
-        "services": {
-            "weather": "enabled",
-            "price": "enabled",
-            "disease": "enabled"
-        }
+        "name": "FarmGenius API",
+        "version": API_VERSION,
+        "docs": "/docs" if docs_enabled else None,
+        "health": "/api/health",
     }
-
-# Mount frontend static files (CSS, JS, assets)
-if _frontend_dir.exists():
-    for sub in ("css", "js", "assets"):
-        sub_dir = _frontend_dir / sub
-        if sub_dir.exists():
-            app.mount(f"/{sub}", StaticFiles(directory=sub_dir), name=sub)
-
-# Error handler for all exceptions
-@app.exception_handler(Exception)
-async def global_exception_handler(request: Request, exc: Exception):
-    logger.error(f"Unhandled exception: {str(exc)}")
-    return JSONResponse(
-        status_code=500,
-        content={"message": "An unexpected error occurred", "detail": str(exc)}
-    )
-
-def start():
-    """Start the API server (local development)."""
-    host = os.getenv("API_HOST", "0.0.0.0")
-    port = int(os.getenv("API_PORT", 8000))
-    debug = os.getenv("DEBUG", "False").lower() == "true"
-    
-    logger.info(f"Starting FarmGenius API on {host}:{port}")
-    
-    uvicorn.run(
-        "src.app:app",
-        host=host,
-        port=port,
-        reload=debug
-    )
-
-if __name__ == "__main__":
-    start() 
