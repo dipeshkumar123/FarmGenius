@@ -175,6 +175,7 @@ def _load_settings() -> Settings:
         )
 
     deepseek_key = (os.getenv("DEEPSEEK_API_KEY") or "").strip()
+    groq_key = (os.getenv("GROQ_API_KEY") or "").strip()
     allow_demo_default = not is_production
     supabase_url = (os.getenv("SUPABASE_URL") or "").strip().rstrip("/")
 
@@ -193,7 +194,7 @@ def _load_settings() -> Settings:
             ("http://localhost:5173", "http://127.0.0.1:5173"),
         ),
         allow_demo=_as_bool(os.getenv("ALLOW_DEMO"), allow_demo_default),
-        llm_enabled=_as_bool(os.getenv("LLM_ENABLED"), bool(deepseek_key)),
+        llm_enabled=_as_bool(os.getenv("LLM_ENABLED"), bool(deepseek_key) or bool(groq_key)),
         translate_enabled=_as_bool(os.getenv("TRANSLATE_ENABLED"), True),
         use_live_weather_data=_as_bool(os.getenv("USE_LIVE_WEATHER_DATA"), False),
         use_live_price_data=_as_bool(os.getenv("USE_LIVE_PRICE_DATA"), False),

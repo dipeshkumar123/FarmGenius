@@ -96,8 +96,19 @@ class DeepSeekModel:
             api_key (str, optional): OpenRouter API key. If None, will try to load from environment.
             api_url (str, optional): OpenRouter API URL. If None, will use default URL.
         """
-        self.api_key = api_key or os.getenv("DEEPSEEK_API_KEY")
-        self.api_url = api_url or os.getenv("DEEPSEEK_API_URL", "https://openrouter.ai/api/v1")
+        # Prefer Groq when its key is available (free tier, fast). Fall back to
+        # the OpenRouter / DeepSeek backend otherwise.
+        groq_key = os.getenv("GROQ_API_KEY", "").strip()
+        if groq_key and (api_key is None and api_url is None):
+            self.api_key = groq_key
+            self.api_url = os.getenv("GROQ_API_URL", "https://api.groq.com/openai/v1")
+            self._provider = "groq"
+            self.model = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile")
+        else:
+            self.api_key = api_key or os.getenv("DEEPSEEK_API_KEY")
+            self.api_url = api_url or os.getenv("DEEPSEEK_API_URL", "https://openrouter.ai/api/v1")
+            self._provider = "openrouter"
+            self.model = "deepseek/deepseek-chat"
         self._validate_api_key()
         self.session = requests.Session()
         if self.available:
@@ -107,8 +118,7 @@ class DeepSeekModel:
                 "HTTP-Referer": "https://github.com/yourusername/FarmChatbot",
                 "X-Title": "FarmChatbot"
             })
-        logger.info("DeepSeek model initialized successfully" if self.available else "DeepSeek model initialized in limited mode (no API key)")
-        self.model = "deepseek/deepseek-chat"  # Updated model name for OpenRouter
+        logger.info("%s model initialized successfully" % self._provider if self.available else "%s model initialized in limited mode (no API key)" % self._provider)
         # Advice answers need room to finish; the retry budget is used once when
         # the provider reports finish_reason == "length".
         self.max_tokens = 1000
