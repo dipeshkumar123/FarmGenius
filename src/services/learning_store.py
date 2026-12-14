@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Optional
@@ -23,7 +24,16 @@ def _log_dir() -> Path:
     configured = os.getenv("CHAT_LEARNING_DIR", DEFAULT_DIR)
     root = Path(os.getenv("PROJECT_ROOT") or Path(__file__).resolve().parents[2])
     path = root / configured
-    path.mkdir(parents=True, exist_ok=True)
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+        # Confirm the directory is actually writable (serverless hosts mount
+        # the code directory read-only).
+        probe = path / ".write_probe"
+        probe.touch()
+        probe.unlink()
+    except OSError:
+        path = Path(tempfile.gettempdir()) / "farmgenius_learning"
+        path.mkdir(parents=True, exist_ok=True)
     return path
 
 
