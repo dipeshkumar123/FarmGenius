@@ -103,7 +103,7 @@ class DeepSeekModel:
             self.api_key = groq_key
             self.api_url = os.getenv("GROQ_API_URL", "https://api.groq.com/openai/v1")
             self._provider = "groq"
-            self.model = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile")
+            self.model = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
         else:
             self.api_key = api_key or os.getenv("DEEPSEEK_API_KEY")
             self.api_url = api_url or os.getenv("DEEPSEEK_API_URL", "https://openrouter.ai/api/v1")
